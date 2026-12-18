@@ -175,6 +175,9 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
         if (existForward == null) {
             return R.err("转发不存在");
         }
+        if (!Objects.equals(existForward.getUserId(), forwardUpdateDto.getUserId())) {
+            return R.err(403, "不能通过编辑转发更改所属用户");
+        }
 
         // 3. 检查隧道是否存在和可用
         Tunnel tunnel = validateTunnel(forwardUpdateDto.getTunnelId());
@@ -1073,7 +1076,8 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
      */
     private Forward updateForwardEntity(ForwardUpdateDto forwardUpdateDto, Forward existForward, Tunnel tunnel, List<PortAllocation> reservations) {
         Forward forward = new Forward();
-        BeanUtils.copyProperties(forwardUpdateDto, forward);
+        BeanUtils.copyProperties(forwardUpdateDto, forward, "userId");
+        forward.setUserId(existForward.getUserId());
 
         // 处理端口分配逻辑
         boolean tunnelChanged = !existForward.getTunnelId().equals(forwardUpdateDto.getTunnelId());

@@ -492,6 +492,86 @@ class PanelIT {
         assertNotNull(login("long-pwd", pwd));
     }
 
+    private void editDuringUncommittedWrite(String sql, String path, Map<String,Object> edit) throws Exception {
+        String token = adminToken();
+        try (Connection writer = dataSource.getConnection();
+             ExecutorService pool = Executors.newSingleThreadExecutor()) {
+            writer.setAutoCommit(false);
+            try (var statement = writer.createStatement()) {
+                statement.setQueryTimeout(5);
+                assertEquals(1, statement.executeUpdate(sql));
+            }
+            Future<JSONObject> result = pool.submit(() -> post(path, token, edit));
+            try {
+                long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                while (System.nanoTime() < until && !result.isDone() && jdbc.queryForObject(
+                        "SELECT COUNT(*) FROM information_schema.processlist WHERE command='Query' AND info LIKE 'UPDATE %'",
+                        Integer.class) == 0) {
+                    Thread.sleep(25);
+                }
+                assertFalse(result.isDone());
+                assertTrue(System.nanoTime() < until);
+            } finally {
+                writer.commit();
+            }
+            assertEquals(0, result.get(10, TimeUnit.SECONDS).getIntValue("code"));
+        }
+    }
+
+    @Test
+    void permissionEditKeepsTrafficRecordedByAnotherTransaction() throws Exception {
+        long account = user("limited", md5("Passw0rd!"), 100, 0);
+        long grant = userTunnel(account, tunnel("limits"), 10, 12);
+        jdbc.update("UPDATE user_tunnel SET speed_id=3 WHERE id=?", grant);
+        editDuringUncommittedWrite("UPDATE user_tunnel SET in_flow=810, out_flow=280 WHERE id=" + grant,
+                "/api/v1/tunnel/user/update", Map.of("id", grant, "flow", 16, "num", 8,
+                        "flowResetTime", 1, "expTime", FAR_FUTURE, "status", 1));
+        assertEquals(810L, jdbc.queryForObject("SELECT in_flow FROM user_tunnel WHERE id=?", Long.class, grant));
+        assertEquals(280L, jdbc.queryForObject("SELECT out_flow FROM user_tunnel WHERE id=?", Long.class, grant));
+        assertEquals(16L, jdbc.queryForObject("SELECT flow FROM user_tunnel WHERE id=?", Long.class, grant));
+        assertNull(jdbc.queryForObject("SELECT speed_id FROM user_tunnel WHERE id=?", Long.class, grant));
+    }
+
+    @Test
+    void editingNodeAddressesCannotUndoRelayAuthentication() throws Exception {
+        long tunnel = tunnel("addresses");
+        jdbc.update("UPDATE tunnel SET type=2 WHERE id=?", tunnel);
+        editDuringUncommittedWrite("UPDATE tunnel SET protocol='flit-tls' WHERE id=" + tunnel,
+                "/api/v1/node/update", Map.of("id", nodeId, "name", "updated", "ip", "127.0.0.2",
+                        "serverIp", "127.0.0.3", "portSta", 10000, "portEnd", 10100));
+        assertEquals("flit-tls", jdbc.queryForObject("SELECT protocol FROM tunnel WHERE id=?", String.class, tunnel));
+        assertEquals("127.0.0.2", jdbc.queryForObject("SELECT in_ip FROM tunnel WHERE id=?", String.class, tunnel));
+        assertEquals("127.0.0.3", jdbc.queryForObject("SELECT out_ip FROM tunnel WHERE id=?", String.class, tunnel));
+    }
+
+    @Test
+    void editingRelaySettingsCannotOverwriteNewNodeAddresses() throws Exception {
+        long id = tunnel("locations");
+        jdbc.update("UPDATE tunnel SET interface_name='eth2' WHERE id=?", id);
+        editDuringUncommittedWrite("UPDATE tunnel SET in_ip='127.0.0.5',out_ip='127.0.0.6' WHERE id=" + id,
+                "/api/v1/tunnel/update", Map.of("id", id, "name", "updated", "protocol", "tls",
+                        "tcpListenAddr", "[::]", "udpListenAddr", "[::]", "flow", 2));
+        assertEquals("127.0.0.5", jdbc.queryForObject("SELECT in_ip FROM tunnel WHERE id=?", String.class, id));
+        assertEquals("127.0.0.6", jdbc.queryForObject("SELECT out_ip FROM tunnel WHERE id=?", String.class, id));
+        assertNull(jdbc.queryForObject("SELECT interface_name FROM tunnel WHERE id=?", String.class, id));
+    }
+
+    @Test
+    void forwardEditsCannotTransferOwnership() throws Exception {
+        long tunnel = tunnel("owners");
+        long account = user("owner", md5("Passw0rd!"), 100, 0);
+        userTunnel(account, tunnel, 100, 0);
+        long id = forward(account, tunnel, 10001);
+        var request = editBody(id, tunnel, "different", 10001);
+        var result = post("/api/v1/forward/update", login("owner", "Passw0rd!"), request);
+        assertEquals(403, result.getIntValue("code"));
+        assertEquals(account, jdbc.queryForObject("SELECT user_id FROM forward WHERE id=?", Long.class, id));
+        assertEquals("f10001", jdbc.queryForObject("SELECT name FROM forward WHERE id=?", String.class, id));
+        request.put("userId", account);
+        assertEquals(0, post("/api/v1/forward/update", adminToken(), request).getIntValue("code"));
+        assertEquals("different", jdbc.queryForObject("SELECT name FROM forward WHERE id=?", String.class, id));
+    }
+
     @Test
     void outOfOrderEditsNeverLeaveDuplicatePorts() throws Exception {
         long t1 = tunnel("t1");
