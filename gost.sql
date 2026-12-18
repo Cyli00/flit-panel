@@ -203,13 +203,16 @@ INSERT INTO `vite_config` (`id`, `name`, `value`, `time`) VALUES
 -- 表的索引 `forward`
 --
 ALTER TABLE `forward`
-  ADD PRIMARY KEY (`id`);
+  ADD PRIMARY KEY (`id`),
+  ADD KEY `idx_forward_user_tunnel` (`user_id`, `tunnel_id`),
+  ADD KEY `idx_forward_tunnel` (`tunnel_id`);
 
 --
 -- 表的索引 `node`
 --
 ALTER TABLE `node`
-  ADD PRIMARY KEY (`id`);
+  ADD PRIMARY KEY (`id`),
+  ADD KEY `idx_node_secret` (`secret`);
 
 --
 -- 表的索引 `speed_limit`
@@ -221,7 +224,8 @@ ALTER TABLE `speed_limit`
 -- 表的索引 `statistics_flow`
 --
 ALTER TABLE `statistics_flow`
-  ADD PRIMARY KEY (`id`);
+  ADD PRIMARY KEY (`id`),
+  ADD KEY `idx_sf_user_time` (`user_id`, `created_time`);
 
 --
 -- 表的索引 `tunnel`
@@ -233,13 +237,15 @@ ALTER TABLE `tunnel`
 -- 表的索引 `user`
 --
 ALTER TABLE `user`
-  ADD PRIMARY KEY (`id`);
+  ADD PRIMARY KEY (`id`),
+  ADD KEY `idx_user_user` (`user`);
 
 --
 -- 表的索引 `user_tunnel`
 --
 ALTER TABLE `user_tunnel`
-  ADD PRIMARY KEY (`id`);
+  ADD PRIMARY KEY (`id`),
+  ADD KEY `idx_ut_user_tunnel` (`user_id`, `tunnel_id`);
 
 --
 -- 表的索引 `vite_config`
