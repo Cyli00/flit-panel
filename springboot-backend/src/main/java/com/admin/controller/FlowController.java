@@ -303,14 +303,29 @@ public class FlowController extends BaseController {
         for (Forward forward : forwardList) {
             Tunnel tunnel = tunnelService.getById(forward.getTunnelId());
             if (tunnel != null){
-                GostUtil.PauseService(tunnel.getInNodeId(), name);
+                // 每条转发在节点上的服务名都不同（转发ID_用户ID_用户隧道ID），
+                // 必须按这条转发自己的信息拼接，不能复用触发告警的那一条的 name
+                String serviceName = buildServiceNameForForward(forward);
+                GostUtil.PauseService(tunnel.getInNodeId(), serviceName);
                 if (tunnel.getType() == 2){
-                    GostUtil.PauseRemoteService(tunnel.getOutNodeId(), name);
+                    GostUtil.PauseRemoteService(tunnel.getOutNodeId(), serviceName);
                 }
             }
             forward.setStatus(0);
             forwardService.updateById(forward);
         }
+    }
+
+    /**
+     * 与 ForwardServiceImpl.buildServiceName 保持一致：没有用户隧道记录（管理员转发）时用户隧道ID为 0
+     */
+    private String buildServiceNameForForward(Forward forward) {
+        UserTunnel userTunnel = userTunnelService.getOne(new QueryWrapper<UserTunnel>()
+                .eq("user_id", forward.getUserId())
+                .eq("tunnel_id", forward.getTunnelId())
+                .last("LIMIT 1"));
+        String userTunnelId = userTunnel != null ? String.valueOf(userTunnel.getId()) : DEFAULT_USER_TUNNEL_ID;
+        return buildServiceName(String.valueOf(forward.getId()), String.valueOf(forward.getUserId()), userTunnelId);
     }
 
     private FlowDto filterFlowData(FlowDto flowDto, Forward forward, int flowType) {
