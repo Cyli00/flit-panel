@@ -640,6 +640,15 @@ class PanelIT {
     }
 
     @Test
+    void composeHealthProbeIsAvailableOnlyOnPanelPort() {
+        var health = rest.getForEntity("/flow/test", String.class);
+        assertEquals(200, health.getStatusCode().value());
+        assertEquals("test", health.getBody());
+        String legacy = "http://127.0.0.1:" + LEGACY_PORT + "/flow/test";
+        assertEquals(403, rest.getForEntity(legacy, String.class).getStatusCode().value());
+    }
+
+    @Test
     void panelAndLegacyPortsAreIsolated() {
         String query = "/flow/upload?secret=" + NODE_SECRET;
         assertEquals(403, rest.postForEntity(query, "{}", String.class).getStatusCodeValue());
