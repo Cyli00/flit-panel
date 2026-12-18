@@ -276,7 +276,14 @@ public class NodeServiceImpl extends ServiceImpl<NodeMapper, Node> implements No
      * @param nodeList 节点列表
      */
     private void hideNodeSecrets(List<Node> nodeList) {
-        nodeList.forEach(node -> node.setSecret(null));
+        for (Node node : nodeList) {
+            String credential = node.getSecret();
+            String mode = credential.startsWith("mtls:") ? "mtls"
+                    : credential.startsWith("unbound:") ? "unbound"
+                    : credential.startsWith("revoked:") ? "revoked" : "legacy";
+            node.setManagement(mode);
+            node.setSecret(null);
+        }
     }
 
 

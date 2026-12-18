@@ -30,6 +30,7 @@ export const getMonitorTicket = () => Network.post<string>("/node/monitor-ticket
 export const updateNode = (data: any) => Network.post("/node/update", data);
 export const deleteNode = (id: number) => Network.post("/node/delete", { id });
 export const getNodeInstallCommand = (id: number) => Network.post("/node/install", { id });
+export const revokeNodeIdentity = (id: number) => Network.post("/node/revoke", { id });
 export const checkNodeStatus = (nodeId?: number) => {
   const params = nodeId ? { nodeId } : {};
   return Network.post("/node/check-status", params);

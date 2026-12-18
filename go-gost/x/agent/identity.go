@@ -49,6 +49,7 @@ type identity struct {
 	Protocols
 	Key         []byte `json:"key"`
 	Certificate []byte `json:"certificate"`
+	InstallID   string `json:"installId"`
 }
 
 type Client struct {
@@ -220,8 +221,7 @@ func Enroll(ctx context.Context, in io.Reader, previous, target string) error {
 		return errors.New("安装凭据格式无效，请重新复制完整的安装命令")
 	}
 	var prior struct {
-		Endpoint
-		Protocols
+		identity
 		Secret string `json:"secret"`
 	}
 	if previous != "" {
@@ -231,6 +231,17 @@ func Enroll(ctx context.Context, in io.Reader, previous, target string) error {
 		if prior.ID != 0 {
 			if prior.ID != grant.ID || prior.Fingerprint != grant.Fingerprint {
 				return errors.New("当前节点或面板 CA 不匹配，已停止迁移")
+			}
+			if prior.InstallID == digest(raw) {
+				current, err := Open(previous)
+				if err != nil {
+					return err
+				}
+				defer current.Close()
+				if state, err := current.Check(ctx); err != nil || state != "active" {
+					return errors.New("上次安装尚未完成，或证书已失效，请重新生成安装命令")
+				}
+				return prior.identity.save(target)
 			}
 		} else if prior.Secret == "" || digest([]byte(prior.Secret)) != grant.Previous {
 			return errors.New("安装命令与本机旧节点不匹配，已停止迁移")
@@ -244,7 +255,7 @@ func Enroll(ctx context.Context, in io.Reader, previous, target string) error {
 	if err != nil {
 		return err
 	}
-	c, err := newClient(target, identity{Endpoint: grant.Endpoint, Key: private, Protocols: prior.Protocols})
+	c, err := newClient(target, identity{Endpoint: grant.Endpoint, Key: private, Protocols: prior.Protocols, InstallID: digest(raw)})
 	if err != nil {
 		return err
 	}
