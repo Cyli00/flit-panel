@@ -5,7 +5,7 @@
 # 升级与回滚
 
 1. 在 5.7 完成备份并验证恢复。使用数据库管理账号按顺序执行 `doc/migrations` 中 001、002、003，部署仍支持 5.7 的安全版本。重跑索引脚本按索引名跳过已存在的项，需要另行核对列定义。
-2. 如果有旧 Agent，在受控网络设置 `LEGACY_BIND`、原 `BACKEND_PORT` 和 `AGENT_LEGACY_UNTIL`。截止时间使用 UTC 的 ISO 8601 格式，最长 30 天。逐台迁移并验证原端口后清空旧入口设置。凭据切换后不会自动退回旧协议。安装意外中止可用 `bash install.sh --recover` 复核。
+2. 如果有旧 Agent，在受控网络设置 `LEGACY_BIND`、原 `BACKEND_PORT` 和 `AGENT_LEGACY_UNTIL`。截止时间使用 UTC 的 ISO 8601 格式，最长 30 天。逐台迁移并验证原端口后清空旧入口设置。凭据切换后不会自动退回旧协议。安装意外中止可用 `bash /etc/gost/flit-install.sh --recover` 复核。
 3. 订阅客户端在个人菜单生成流量订阅凭据，使用 HTTPS 和 Authorization 请求头。旧查询需单独设置 `SUBSCRIPTION_LEGACY_UNTIL`，最长 30 天。首次生成后该账号永久停用旧查询，需更换可能泄露的登录密码。
 4. 单独安排数据库窗口。预先进行版本兼容检查和完整恢复演练。正式导出前停止新业务写入并排空上报，停止面板写入后用 `bash panel_install.sh --backup` 备份。用 `bash mysql_upgrade.sh 备份.sql` 在 amd64 主机按 5.7、8.0、8.4 顺序验证标准库，留足磁盘空间。恢复包包含敏感数据。
 5. 在原部署目录用 8.4 版本的 `bash panel_install.sh --stage-mysql84 恢复包目录` 生成 `mysql84-deploy`。核对配置、原节点 CA 和数据卷。旧服务停止并保留原卷后，在新目录先执行 `docker compose up -d --wait mysql`。核对 `84.stats`、账号和权限后才启动其余服务。禁止将 5.7 卷挂给 8.4。恢复写入前可停止新服务并使用旧目录和原卷回退，已有新写入时先对账并回放增量。

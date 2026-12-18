@@ -30,7 +30,9 @@ public final class AgentEnrollment {
         this.nodes = nodes;
     }
 
-    public synchronized String invite(Node node, String address) throws Exception {
+    public record Grant(String bundle, String fingerprint) {}
+
+    public synchronized Grant invite(Node node, String address) throws Exception {
         URI endpoint = URI.create("https://" + address).parseServerAuthority();
         if (address.length() > 255 || endpoint.getHost() == null || endpoint.getPort() <= 0 || endpoint.getPort() > 65535
                 || endpoint.getUserInfo() != null || !address.equals(endpoint.getRawAuthority())) {
@@ -44,12 +46,13 @@ public final class AgentEnrollment {
         random.nextBytes(bytes);
         String token = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
         byte[] ca = authority.certificate();
+        String fingerprint = AgentAuthority.digest(ca);
         String previous = node.getSecret();
         String bundle = Base64.getEncoder().encodeToString(JSON.toJSONBytes(Map.of(
                 "nodeId", node.getId(), "addr", address, "token", token, "ca", Base64.getEncoder().encodeToString(ca),
-                "fingerprint", AgentAuthority.digest(ca), "previous", hash(previous))));
+                "fingerprint", fingerprint, "previous", hash(previous))));
         invitations.put(node.getId(), new Invitation(hash(token), previous, Instant.now().plusSeconds(600), null, null, null));
-        return bundle;
+        return new Grant(bundle, fingerprint);
     }
 
     private static String hash(String text) {

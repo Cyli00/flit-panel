@@ -41,6 +41,7 @@ import java.util.Date;
 import java.util.HexFormat;
 
 @Component
+@lombok.extern.slf4j.Slf4j
 public final class AgentAuthority {
     static final String SERVICE_NAME = "agent.flit.internal";
     private static final char[] EMPTY = new char[0];
@@ -85,6 +86,7 @@ public final class AgentAuthority {
                 throw new IOException("节点 CA 文件无效");
             }
             issuer.checkValidity();
+            log.info("节点 CA SHA-256  {}", digest(certificate()));
         }
     }
 

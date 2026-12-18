@@ -89,9 +89,10 @@ public class NodeController extends BaseController {
     @LogAnnotation
     @RequireRole
     @PostMapping("/install")
-    public R getInstallCommand(@RequestBody Map<String, Object> params, HttpServletResponse response) {
+    public R getInstallCommand(@RequestBody Map<String, Long> params, HttpServletResponse response) {
         response.setHeader("Cache-Control", "no-store");
-        Long id = Long.valueOf(params.get("id").toString());
+        Long id = params.get("id");
+        if (id == null || id < 1) return R.err("节点 ID 无效");
         return nodeService.getInstallCommand(id);
     }
 
