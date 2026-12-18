@@ -10,7 +10,7 @@ import {
   savePanelAddress, 
   setCurrentPanelAddress, 
   deletePanelAddress, 
-  validatePanelAddress,
+  panelApiBase,
 } from '@/utils/panel';
 
 interface PanelAddress {
@@ -45,8 +45,8 @@ export const SettingsPage = () => {
     }
 
     // 验证地址格式
-    if (!validatePanelAddress(newAddress.trim())) {
-      toast.error('地址格式不正确，请检查：\n• 必须是完整的URL格式\n• 必须以 http:// 或 https:// 开头\n• 支持域名、IPv4、IPv6 地址\n• 端口号范围：1-65535\n• 示例：http://192.168.1.100:3000');
+    if (!panelApiBase(newAddress.trim())) {
+      toast.error('请填写 HTTPS 地址。HTTP 仅支持本机回环地址，地址中不能包含账号、密码或查询参数。');
       return;
     }
     (window as any).setPanelAddresses = setPanelAddressesFunc
@@ -59,6 +59,11 @@ export const SettingsPage = () => {
   // 设置当前面板地址
   const setCurrentPanel = async (name: string) => {
     (window as any).setPanelAddresses = setPanelAddressesFunc
+    const target = panelAddresses.find(item => item.name === name);
+    if (!target || !panelApiBase(target.address)) {
+      toast.error("请先添加安全的面板地址");
+      return;
+    }
     setCurrentPanelAddress(name);
     reinitializeBaseURL();
   };
@@ -67,7 +72,7 @@ export const SettingsPage = () => {
   const handleDeletePanelAddress = async (name: string) => {
     (window as any).setPanelAddresses = setPanelAddressesFunc
     deletePanelAddress(name);
-    reinitializeBaseURL();
+    if (panelAddresses.some(panel => panel.name === name && panel.inx)) reinitializeBaseURL();
     toast.success('删除成功');
   };
 
@@ -114,7 +119,7 @@ export const SettingsPage = () => {
                   />
                   <Input
                     label="地址"
-                    placeholder="http://192.168.1.100:3000"
+                    placeholder="https://panel.example.com"
                     value={newAddress}
                     onChange={(e) => setNewAddress(e.target.value)}
                   />
