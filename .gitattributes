@@ -4,6 +4,7 @@
 /docker-compose-v*.yml text eol=lf
 /gost.sql text eol=lf
 /doc/migrations/*.sql text eol=lf
+/springboot-backend/healthcheck.sh text eol=lf
 /springboot-backend/mvnw text eol=lf
 /springboot-backend/mvnw.cmd text eol=crlf
 /springboot-backend/.mvn/wrapper/maven-wrapper.properties text eol=lf
