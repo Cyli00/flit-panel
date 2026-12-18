@@ -6,6 +6,9 @@ import com.admin.common.aop.LogAnnotation;
 import com.admin.common.dto.NodeDto;
 import com.admin.common.dto.NodeUpdateDto;
 import com.admin.common.lang.R;
+import com.admin.common.utils.AdminSocketTickets;
+import javax.annotation.Resource;
+import javax.servlet.http.HttpServletResponse;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
@@ -23,6 +26,19 @@ import java.util.Map;
 @CrossOrigin
 @RequestMapping("/api/v1/node")
 public class NodeController extends BaseController {
+
+    @Resource
+    private AdminSocketTickets tickets;
+
+    @RequireRole
+    @PostMapping("/monitor-ticket")
+    public R monitorTicket(@RequestHeader("Authorization") String token,
+                           @RequestHeader(value = "Origin", required = false) String origin,
+                           HttpServletResponse response) {
+        response.setHeader("Cache-Control", "no-store");
+        String ticket = tickets.issue(token, origin);
+        return ticket == null ? R.err(429, "监控连接繁忙，请稍后重试") : R.ok(ticket);
+    }
 
     @LogAnnotation
     @RequireRole
