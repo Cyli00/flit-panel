@@ -2,8 +2,6 @@ package com.admin.service.impl;
 
 import cloud.tianai.captcha.application.ImageCaptchaApplication;
 import cloud.tianai.captcha.spring.plugins.secondary.SecondaryVerificationApplication;
-import cn.hutool.core.map.MapUtil;
-import cn.hutool.core.util.StrUtil;
 import com.admin.common.dto.*;
 import com.admin.common.lang.R;
 import com.admin.common.utils.GostUtil;
@@ -19,7 +17,7 @@ import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
-import org.apache.commons.lang3.StringUtils;
+import org.springframework.util.StringUtils;
 import org.springframework.beans.BeanUtils;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
@@ -27,6 +25,7 @@ import org.springframework.stereotype.Service;
 import javax.annotation.Resource;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -134,7 +133,7 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         // 1. 验证验证码
         ViteConfig viteConfig = viteConfigService.getOne(new QueryWrapper<ViteConfig>().eq("name", "captcha_enabled"));
         if (viteConfig != null && Objects.equals(viteConfig.getValue(), "true")) {
-            if (StringUtils.isBlank(loginDto.getCaptchaId())) return R.err("验证码校验失败");
+            if (!StringUtils.hasText(loginDto.getCaptchaId())) return R.err("验证码校验失败");
             boolean valid = ((SecondaryVerificationApplication) application).secondaryVerification(loginDto.getCaptchaId());
             if (!valid)  return R.err("验证码校验失败");
         }
@@ -160,12 +159,11 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         // 4. 检查是否使用默认账号密码
         boolean requirePasswordChange = isDefaultCredentials(loginDto.getUsername(), loginDto.getPassword());
         
-        return R.ok(MapUtil.builder()
-                .put(LOGIN_TOKEN_FIELD, token)
-                .put(LOGIN_NAME_FIELD, user.getUser())
-                .put(LOGIN_ROLE_ID_FIELD, user.getRoleId())
-                .put(LOGIN_REQUIRE_PASSWORD_CHANGE_FIELD, requirePasswordChange)
-                .build());
+        return R.ok(Map.of(
+                LOGIN_TOKEN_FIELD, token,
+                LOGIN_NAME_FIELD, user.getUser(),
+                LOGIN_ROLE_ID_FIELD, user.getRoleId(),
+                LOGIN_REQUIRE_PASSWORD_CHANGE_FIELD, requirePasswordChange));
     }
 
     /**
@@ -506,7 +504,7 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         BeanUtils.copyProperties(userUpdateDto, user);
         
         // 处理密码更新
-        if (StrUtil.isNotBlank(userUpdateDto.getPwd())) {
+        if (StringUtils.hasText(userUpdateDto.getPwd())) {
             user.setPwd(PasswordUtil.hash(userUpdateDto.getPwd()));
         } else {
             user.setPwd(null); // 不更新密码字段

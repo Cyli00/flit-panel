@@ -3,10 +3,9 @@ package com.admin.common.utils;
 import com.admin.common.dto.GostConfigDto;
 import com.admin.common.dto.GostDto;
 import com.admin.entity.Tunnel;
-import com.alibaba.fastjson.JSONArray;
-import com.alibaba.fastjson.JSONObject;
-import org.apache.commons.lang3.StringUtils;
-import org.aspectj.apache.bcel.generic.RET;
+import com.alibaba.fastjson2.JSONArray;
+import com.alibaba.fastjson2.JSONObject;
+import org.springframework.util.StringUtils;
 
 import java.util.Objects;
 
@@ -66,7 +65,7 @@ public class GostUtil {
         data.put("name", name + "_tls");
         data.put("addr", ":" + out_port);
 
-        if (StringUtils.isNotBlank(interfaceName)) {
+        if (StringUtils.hasText(interfaceName)) {
             JSONObject metadata = new JSONObject();
             metadata.put("interface", interfaceName);
             data.put("metadata", metadata);
@@ -112,7 +111,7 @@ public class GostUtil {
         data.put("name", name + "_tls");
         data.put("addr", ":" + out_port);
 
-        if (StringUtils.isNotBlank(interfaceName)) {
+        if (StringUtils.hasText(interfaceName)) {
             JSONObject metadata = new JSONObject();
             metadata.put("interface", interfaceName);
             data.put("metadata", metadata);
@@ -242,7 +241,7 @@ public class GostUtil {
         node.put("connector", connector);
         node.put("dialer", dialer);
 
-        if (StringUtils.isNotBlank(interfaceName)) {
+        if (StringUtils.hasText(interfaceName)) {
             node.put("interface", interfaceName);
         }
 
@@ -285,7 +284,7 @@ public class GostUtil {
         node.put("connector", connector);
         node.put("dialer", dialer);
 
-        if (StringUtils.isNotBlank(interfaceName)) {
+        if (StringUtils.hasText(interfaceName)) {
             node.put("interface", interfaceName);
         }
 
@@ -332,7 +331,7 @@ public class GostUtil {
             service.put("addr", tunnel.getUdpListenAddr() + ":" + in_port);
         }
 
-        if (StringUtils.isNotBlank(interfaceName)) {
+        if (StringUtils.hasText(interfaceName)) {
             JSONObject metadata = new JSONObject();
             metadata.put("interface", interfaceName);
             service.put("metadata", metadata);

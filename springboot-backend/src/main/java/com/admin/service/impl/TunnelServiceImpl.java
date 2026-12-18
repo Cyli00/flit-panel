@@ -1,6 +1,5 @@
 package com.admin.service.impl;
 
-import cn.hutool.core.util.StrUtil;
 import com.admin.common.dto.*;
 
 import com.admin.common.lang.R;
@@ -20,11 +19,11 @@ import com.admin.service.RelayUpgrade;
 import com.admin.agent.AgentPeers;
 import com.admin.service.TunnelService;
 import com.admin.service.UserTunnelService;
-import com.alibaba.fastjson.JSONObject;
+import com.alibaba.fastjson2.JSONObject;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import lombok.Data;
-import org.apache.commons.lang3.StringUtils;
+import org.springframework.util.StringUtils;
 import org.springframework.beans.BeanUtils;
 import org.springframework.stereotype.Service;
 
@@ -392,7 +391,7 @@ public class TunnelServiceImpl extends ServiceImpl<TunnelMapper, Tunnel> impleme
         
         // 设置协议类型（仅隧道转发需要）
         if (tunnelDto.getType() == TUNNEL_TYPE_TUNNEL_FORWARD) {
-            String protocol = StrUtil.isNotBlank(tunnelDto.getProtocol()) ? tunnelDto.getProtocol() : AgentPeers.PROTOCOL;
+            String protocol = StringUtils.hasText(tunnelDto.getProtocol()) ? tunnelDto.getProtocol() : AgentPeers.PROTOCOL;
             tunnel.setProtocol(protocol);
         } else {
             // 端口转发时，协议类型为null
@@ -400,9 +399,9 @@ public class TunnelServiceImpl extends ServiceImpl<TunnelMapper, Tunnel> impleme
         }
         
         // 设置TCP和UDP监听地址
-        tunnel.setTcpListenAddr(StrUtil.isNotBlank(tunnelDto.getTcpListenAddr()) ? 
+        tunnel.setTcpListenAddr(StringUtils.hasText(tunnelDto.getTcpListenAddr()) ?
                                tunnelDto.getTcpListenAddr() : "0.0.0.0");
-        tunnel.setUdpListenAddr(StrUtil.isNotBlank(tunnelDto.getUdpListenAddr()) ? 
+        tunnel.setUdpListenAddr(StringUtils.hasText(tunnelDto.getUdpListenAddr()) ?
                                tunnelDto.getUdpListenAddr() : "0.0.0.0");
         
         return tunnel;
