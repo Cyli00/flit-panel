@@ -44,6 +44,7 @@ import java.util.stream.Collectors;
  * @since 2025-06-03
  */
 @Service
+@lombok.extern.slf4j.Slf4j
 public class TunnelServiceImpl extends ServiceImpl<TunnelMapper, Tunnel> implements TunnelService {
 
     // ========== 常量定义 ==========
@@ -794,7 +795,8 @@ public class TunnelServiceImpl extends ServiceImpl<TunnelMapper, Tunnel> impleme
             result.setTargetPort(port);
             result.setDescription(description);
             result.setSuccess(false);
-            result.setMessage("诊断执行异常: " + e.getMessage());
+            log.warn("诊断执行异常，异常类型 {}", e.getClass().getName());
+            result.setMessage("诊断执行异常");
             result.setTimestamp(System.currentTimeMillis());
             result.setAverageTime(-1.0);
             result.setPacketLoss(100.0);
@@ -824,7 +826,8 @@ public class TunnelServiceImpl extends ServiceImpl<TunnelMapper, Tunnel> impleme
             return performTcpPingDiagnosis(node, targetIp, port, description);
         } catch (Exception e) {
             result.setSuccess(false);
-            result.setMessage("连接检查异常: " + e.getMessage());
+            log.warn("连接检查异常，异常类型 {}", e.getClass().getName());
+            result.setMessage("连接检查异常");
             result.setAverageTime(-1.0);
             result.setPacketLoss(100.0);
             return result;

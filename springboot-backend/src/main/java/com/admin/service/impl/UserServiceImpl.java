@@ -268,8 +268,8 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
             return result ? R.ok(SUCCESS_DELETE_MSG) : R.err(ERROR_DELETE_FAILED);
             
         } catch (Exception e) {
-            e.printStackTrace();
-            return R.err("删除用户时发生错误：" + e.getMessage());
+            log.error("删除用户失败，异常类型 {}", e.getClass().getName());
+            return R.err(ERROR_DELETE_FAILED);
         }
     }
 
@@ -293,7 +293,7 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
             
             return R.ok(packageDto);
         } catch (Exception e) {
-            e.printStackTrace();
+            log.error("读取套餐失败，异常类型 {}", e.getClass().getName());
             return R.err(ERROR_GET_PACKAGE_INFO_FAILED);
         }
     }
@@ -346,8 +346,8 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
             return result ? R.ok("账号密码修改成功") : R.err(ERROR_UPDATE_FAILED);
             
         } catch (Exception e) {
-            e.printStackTrace();
-            return R.err("修改账号密码时发生错误：" + e.getMessage());
+            log.error("修改凭据失败，异常类型 {}", e.getClass().getName());
+            return R.err(ERROR_UPDATE_FAILED);
         }
     }
 
@@ -585,7 +585,7 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
                 deleteGostServicesForForward(forward, userId);
             } catch (Exception e) {
                 // 记录错误但继续删除，避免因为Gost服务删除失败而阻断用户删除
-                System.err.println("删除用户转发对应的Gost服务失败，转发ID: " + forward.getId() + ", 错误: " + e.getMessage());
+                log.error("转发 {} 删除节点服务失败，异常类型 {}", forward.getId(), e.getClass().getName());
             }
             
             // 删除数据库中的转发记录
