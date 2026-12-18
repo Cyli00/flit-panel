@@ -1,6 +1,6 @@
 # 后端测试
 
-进入 `springboot-backend`，运行 `./mvnw test -Dtest=PasswordUtilTest,LogAspectMaskTest`。完整测试环境见 [CI](../.github/workflows/docker-build.yml)。集成测试会清空业务表，只允许使用可销毁的独立 `flit_test` 库，要求 TLS 主机名校验和仅限读写数据的账号。设置 `FLIT_AGENT_BIN` 后会启动真实的旧版和新版 Agent 进程。
+进入 `springboot-backend`，运行 `./mvnw test`，单元测试使用临时证书目录，无需配置数据库或启动服务。完整测试环境见 [CI](../.github/workflows/docker-build.yml)。集成测试会清空业务表，只允许使用可销毁的独立 `flit_test` 库，要求 TLS 主机名校验和仅限读写数据的账号。设置 `FLIT_AGENT_BIN` 后会启动真实的旧版和新版 Agent 进程。
 
 开发用的 `com.admin.CodeGenerator` 在测试源码里，使用 test 类路径运行，工作目录下生成 `src/main`。参数为表名，多个表名以英文逗号分隔，不传参数可从终端输入。仅连接开发库，使用 `DB_HOST`、`DB_NAME`、`DB_USER`、`DB_PASSWORD` 和 `/app/db-tls/ca.p12`。
 
