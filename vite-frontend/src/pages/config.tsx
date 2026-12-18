@@ -46,9 +46,9 @@ interface ConfigItem {
 const CONFIG_ITEMS: ConfigItem[] = [
   {
     key: 'ip',
-    label: '面板后端地址',
-    placeholder: '请输入面板后端IP:PORT',
-    description: '格式“ip:port”,用于对接节点时使用,ip是你安装面板服务器的公网ip,端口是安装脚本内输入的后端端口。不要套CDN,不支持https,通讯数据有加密',
+    label: '节点安全接入地址',
+    placeholder: '例如 203.0.113.10:6367',
+    description: '填写节点可直连的 mTLS 地址，例如 panel.example.com:6367 或 [2001:db8::1]:6367。请使用 TCP 透传，勿填网页端口。',
     type: 'input'
   },
   {

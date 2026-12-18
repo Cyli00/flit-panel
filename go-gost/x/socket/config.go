@@ -1,25 +1,20 @@
 package socket
 
 import (
-	"os"
-
+	"encoding/json"
+	"github.com/go-gost/x/agent"
 	"github.com/go-gost/x/config"
 )
 
-func saveConfig() {
-
-	file := "gost.json"
-
-	f, err := os.Create(file)
+func saveConfig() error {
+	var data []byte
+	err := config.OnUpdate(func(current *config.Config) error {
+		var marshalErr error
+		data, marshalErr = json.MarshalIndent(current, "", "  ")
+		return marshalErr
+	})
 	if err != nil {
-		return
+		return err
 	}
-	defer f.Close()
-
-	if err := config.Global().Write(f, "json"); err != nil {
-
-		return
-	}
-
-	return
+	return agent.AtomicWrite("gost.json", data)
 }

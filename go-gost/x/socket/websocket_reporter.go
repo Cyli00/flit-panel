@@ -1,27 +1,25 @@
 package socket
 
 import (
-	"bytes"
-	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"github.com/go-gost/x/agent"
+	"log"
 	"net"
 	"net/url"
 	"strconv"
 	"strings"
-	"sync" // 新增：用于管理连接状态的互斥锁
 	"time"
 
 	"github.com/go-gost/x/config"
-	"github.com/go-gost/x/internal/util/crypto"
 	"github.com/go-gost/x/service"
 	"github.com/gorilla/websocket"
 	"github.com/shirou/gopsutil/v3/cpu"
 	"github.com/shirou/gopsutil/v3/host"
 	"github.com/shirou/gopsutil/v3/mem"
 	psnet "github.com/shirou/gopsutil/v3/net"
-	"os"
 )
 
 // SystemInfo 系统信息结构体
@@ -86,210 +84,108 @@ type TcpPingResponse struct {
 }
 
 type WebSocketReporter struct {
-	url            string
-	addr           string // 保存服务器地址
-	secret         string // 保存密钥
-	version        string // 保存版本号
-	conn           *websocket.Conn
-	reconnectTime  time.Duration
-	pingInterval   time.Duration
-	configInterval time.Duration
-	ctx            context.Context
-	cancel         context.CancelFunc
-	connected      bool
-	connecting     bool              // 新增：正在连接状态
-	connMutex      sync.Mutex        // 新增：连接状态锁
-	aesCrypto      *crypto.AESCrypto // 新增：AES加密器
+	client *agent.Client
 }
 
-// NewWebSocketReporter 创建一个新的WebSocket报告器
-func NewWebSocketReporter(serverURL string, secret string) *WebSocketReporter {
-	ctx, cancel := context.WithCancel(context.Background())
-
-	// 创建 AES 加密器
-	aesCrypto, err := crypto.NewAESCrypto(secret)
-	if err != nil {
-		fmt.Printf("❌ 创建 AES 加密器失败: %v\n", err)
-		aesCrypto = nil
-	} else {
-		fmt.Printf("🔐 AES 加密器创建成功\n")
-	}
-
-	return &WebSocketReporter{
-		url:            serverURL,
-		reconnectTime:  5 * time.Second,  // 重连间隔
-		pingInterval:   2 * time.Second,  // 发送间隔改为2秒
-		configInterval: 10 * time.Minute, // 配置上报间隔
-		ctx:            ctx,
-		cancel:         cancel,
-		connected:      false,
-		connecting:     false,
-		aesCrypto:      aesCrypto,
-	}
-}
-
-// Start 启动WebSocket报告器
-func (w *WebSocketReporter) Start() {
-	go w.run()
-}
-
-// Stop 停止WebSocket报告器
-func (w *WebSocketReporter) Stop() {
-	w.cancel()
-	if w.conn != nil {
-		w.conn.Close()
-	}
-
-}
-
-// run 主运行循环
-func (w *WebSocketReporter) run() {
-	for {
-		select {
-		case <-w.ctx.Done():
+func Report(ctx context.Context, client *agent.Client) {
+	w := WebSocketReporter{client: client}
+	backoff := time.Second
+	for ctx.Err() == nil {
+		start := time.Now()
+		err := w.run(ctx)
+		if ctx.Err() != nil {
 			return
-		default:
-			// 检查连接状态，避免重复连接
-			w.connMutex.Lock()
-			needConnect := !w.connected && !w.connecting
-			w.connMutex.Unlock()
-
-			if needConnect {
-				if err := w.connect(); err != nil {
-					fmt.Printf("❌ WebSocket连接失败: %v，%v后重试\n", err, w.reconnectTime)
-					select {
-					case <-time.After(w.reconnectTime):
-						continue
-					case <-w.ctx.Done():
-						return
-					}
-				}
-			}
-
-			// 连接成功，开始发送消息
-			if w.connected {
-				w.handleConnection()
-			} else {
-				// 如果连接失败，等待重试
-				select {
-				case <-time.After(w.reconnectTime):
-					continue
-				case <-w.ctx.Done():
-					return
-				}
-			}
 		}
-	}
-}
-
-// connect 建立WebSocket连接
-func (w *WebSocketReporter) connect() error {
-	w.connMutex.Lock()
-	defer w.connMutex.Unlock()
-
-	// 如果已经在连接中或已连接，直接返回
-	if w.connecting || w.connected {
-		return nil
-	}
-
-	// 设置连接中状态
-	w.connecting = true
-	defer func() {
-		w.connecting = false
-	}()
-
-	// 重新读取 config.json 获取最新的协议配置
-	type LocalConfig struct {
-		Addr   string `json:"addr"`
-		Secret string `json:"secret"`
-		Http   int    `json:"http"`
-		Tls    int    `json:"tls"`
-		Socks  int    `json:"socks"`
-	}
-
-	var cfg LocalConfig
-	if b, err := os.ReadFile("config.json"); err == nil {
-		json.Unmarshal(b, &cfg)
-	}
-
-	// 使用最新的配置重新构建 URL
-	currentURL := "ws://" + w.addr + "/system-info?type=1&secret=" + w.secret + "&version=" + w.version +
-		"&http=" + strconv.Itoa(cfg.Http) + "&tls=" + strconv.Itoa(cfg.Tls) + "&socks=" + strconv.Itoa(cfg.Socks)
-
-	u, err := url.Parse(currentURL)
-	if err != nil {
-		return fmt.Errorf("解析URL失败: %v", err)
-	}
-
-	dialer := websocket.DefaultDialer
-	dialer.HandshakeTimeout = 10 * time.Second
-
-	conn, _, err := dialer.Dial(u.String(), nil)
-	if err != nil {
-		return fmt.Errorf("连接WebSocket失败: %v", err)
-	}
-
-	// 如果在连接过程中已经有连接了，关闭新连接
-	if w.conn != nil && w.connected {
-		conn.Close()
-		return nil
-	}
-
-	w.conn = conn
-	w.connected = true
-
-	// 设置关闭处理器来检测连接状态
-	w.conn.SetCloseHandler(func(code int, text string) error {
-		w.connMutex.Lock()
-		w.connected = false
-		w.connMutex.Unlock()
-		return nil
-	})
-
-	fmt.Printf("✅ WebSocket连接建立成功 (http=%d, tls=%d, socks=%d)\n", cfg.Http, cfg.Tls, cfg.Socks)
-	return nil
-}
-
-// handleConnection 处理WebSocket连接
-func (w *WebSocketReporter) handleConnection() {
-	defer func() {
-		w.connMutex.Lock()
-		if w.conn != nil {
-			w.conn.Close()
-			w.conn = nil
+		if time.Since(start) > time.Minute {
+			backoff = time.Second
 		}
-		w.connected = false
-		w.connMutex.Unlock()
-		fmt.Printf("🔌 WebSocket连接已关闭\n")
-	}()
-
-	// 启动消息接收goroutine
-	go w.receiveMessages()
-
-	// 主发送循环
-	ticker := time.NewTicker(w.pingInterval)
-	defer ticker.Stop()
-
-	for {
+		if err != nil {
+			log.Printf("节点管理连接中断: %v，%v 后重连", err, backoff)
+		}
 		select {
-		case <-w.ctx.Done():
+		case <-ctx.Done():
 			return
-		case <-ticker.C:
-			// 检查连接状态
-			w.connMutex.Lock()
-			isConnected := w.connected
-			w.connMutex.Unlock()
+		case <-time.After(backoff):
+		}
+		backoff = min(30*time.Second, backoff*2)
+	}
+}
 
-			if !isConnected {
+func (w *WebSocketReporter) run(ctx context.Context) error {
+	flags := w.client.Protocols()
+	query := url.Values{"type": {"1"}, "version": {"1.3.0"}, "http": {strconv.Itoa(flags.HTTP)}, "tls": {strconv.Itoa(flags.TLS)}, "socks": {strconv.Itoa(flags.Socks)}}
+	endpoint := url.URL{Scheme: "wss", Host: w.client.Address(), Path: "/system-info", RawQuery: query.Encode()}
+	dialer := websocket.Dialer{HandshakeTimeout: 10 * time.Second, TLSClientConfig: w.client.TLSConfig()}
+	conn, resp, err := dialer.DialContext(ctx, endpoint.String(), nil)
+	if err != nil {
+		if resp != nil {
+			resp.Body.Close()
+		}
+		return err
+	}
+	defer conn.Close()
+	conn.SetReadLimit(1 << 20)
+	conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	var hello struct {
+		Type string `json:"type"`
+	}
+	if err := conn.ReadJSON(&hello); err != nil {
+		return err
+	}
+	if hello.Type != "ready" {
+		return errors.New("面板未确认节点身份")
+	}
+	log.Print("mTLS 节点接入成功")
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	conn.SetReadDeadline(time.Now().Add(60 * time.Second))
+	conn.SetPongHandler(func(string) error { return conn.SetReadDeadline(time.Now().Add(60 * time.Second)) })
+	commands := make(chan CommandMessage, 1)
+	failures := make(chan error, 1)
+	go func() {
+		for {
+			var cmd CommandMessage
+			if err := conn.ReadJSON(&cmd); err != nil {
+				failures <- err
 				return
 			}
-
-			// 获取系统信息并发送
-			sysInfo := w.collectSystemInfo()
-			if err := w.sendSystemInfo(sysInfo); err != nil {
-				fmt.Printf("❌ 发送系统信息失败: %v，准备重连\n", err)
+			if len(cmd.RequestId) == 0 || len(cmd.RequestId) > 128 || len(cmd.Type) > 64 {
+				failures <- errors.New("无效节点命令")
 				return
 			}
+			select {
+			case commands <- cmd:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	metrics := time.NewTicker(2 * time.Second)
+	ping := time.NewTicker(20 * time.Second)
+	defer metrics.Stop()
+	defer ping.Stop()
+	for {
+		var payload any
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-w.client.Rotated():
+			return nil
+		case err := <-failures:
+			return err
+		case <-ping.C:
+			if err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)); err != nil {
+				return err
+			}
+			continue
+		case <-metrics.C:
+			payload = w.collectSystemInfo()
+		case cmd := <-commands:
+			payload = w.routeCommand(cmd)
+		}
+		conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		if err := conn.WriteJSON(payload); err != nil {
+			return err
 		}
 	}
 }
@@ -309,192 +205,7 @@ func (w *WebSocketReporter) collectSystemInfo() SystemInfo {
 	}
 }
 
-// sendSystemInfo 发送系统信息
-func (w *WebSocketReporter) sendSystemInfo(sysInfo SystemInfo) error {
-	w.connMutex.Lock()
-	defer w.connMutex.Unlock()
-
-	if w.conn == nil || !w.connected {
-		return fmt.Errorf("连接未建立")
-	}
-
-	// 转换为JSON
-	jsonData, err := json.Marshal(sysInfo)
-	if err != nil {
-		return fmt.Errorf("序列化系统信息失败: %v", err)
-	}
-
-	var messageData []byte
-
-	// 如果有加密器，则加密数据
-	if w.aesCrypto != nil {
-		encryptedData, err := w.aesCrypto.Encrypt(jsonData)
-		if err != nil {
-			fmt.Printf("⚠️ 加密失败，发送原始数据: %v\n", err)
-			messageData = jsonData
-		} else {
-			// 创建加密消息包装器
-			encryptedMessage := map[string]interface{}{
-				"encrypted": true,
-				"data":      encryptedData,
-				"timestamp": time.Now().Unix(),
-			}
-			messageData, err = json.Marshal(encryptedMessage)
-			if err != nil {
-				fmt.Printf("⚠️ 序列化加密消息失败，发送原始数据: %v\n", err)
-				messageData = jsonData
-			}
-		}
-	} else {
-		messageData = jsonData
-	}
-
-	// 设置写入超时
-	w.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-
-	if err := w.conn.WriteMessage(websocket.TextMessage, messageData); err != nil {
-		w.connected = false // 标记连接已断开
-		return fmt.Errorf("写入消息失败: %v", err)
-	}
-
-	return nil
-}
-
-// receiveMessages 接收服务端发送的消息
-func (w *WebSocketReporter) receiveMessages() {
-	for {
-		select {
-		case <-w.ctx.Done():
-			return
-		default:
-			w.connMutex.Lock()
-			conn := w.conn
-			connected := w.connected
-			w.connMutex.Unlock()
-
-			if conn == nil || !connected {
-				return
-			}
-
-			// 设置读取超时
-			conn.SetReadDeadline(time.Now().Add(30 * time.Second))
-
-			messageType, message, err := conn.ReadMessage()
-			if err != nil {
-				if websocket.IsUnexpectedCloseError(err, websocket.CloseGoingAway, websocket.CloseAbnormalClosure) {
-					fmt.Printf("❌ WebSocket读取消息错误: %v\n", err)
-				}
-				w.connMutex.Lock()
-				w.connected = false
-				w.connMutex.Unlock()
-				return
-			}
-
-			// 处理接收到的消息
-			w.handleReceivedMessage(messageType, message)
-		}
-	}
-}
-
-// handleReceivedMessage 处理接收到的消息
-func (w *WebSocketReporter) handleReceivedMessage(messageType int, message []byte) {
-	switch messageType {
-	case websocket.TextMessage:
-		// 先检查是否是加密消息
-		var encryptedWrapper struct {
-			Encrypted bool   `json:"encrypted"`
-			Data      string `json:"data"`
-			Timestamp int64  `json:"timestamp"`
-		}
-
-		// 尝试解析为加密消息格式
-		if err := json.Unmarshal(message, &encryptedWrapper); err == nil && encryptedWrapper.Encrypted {
-			if w.aesCrypto != nil {
-				// 解密数据
-				decryptedData, err := w.aesCrypto.Decrypt(encryptedWrapper.Data)
-				if err != nil {
-					fmt.Printf("❌ 解密失败: %v\n", err)
-					w.sendErrorResponse("DecryptError", fmt.Sprintf("解密失败: %v", err))
-					return
-				}
-				message = decryptedData
-			} else {
-				fmt.Printf("❌ 收到加密消息但没有加密器\n")
-				w.sendErrorResponse("NoDecryptor", "没有可用的解密器")
-				return
-			}
-		}
-		// 先尝试解析是否是压缩消息
-		var compressedMsg struct {
-			Type       string          `json:"type"`
-			Compressed bool            `json:"compressed"`
-			Data       json.RawMessage `json:"data"`
-			RequestId  string          `json:"requestId,omitempty"`
-		}
-
-		if err := json.Unmarshal(message, &compressedMsg); err == nil && compressedMsg.Compressed {
-			// 处理压缩消息
-			fmt.Printf("📥 收到压缩消息，正在解压...\n")
-
-			// 解压数据
-			gzipReader, err := gzip.NewReader(bytes.NewReader(compressedMsg.Data))
-			if err != nil {
-				fmt.Printf("❌ 创建解压读取器失败: %v\n", err)
-				w.sendErrorResponse("DecompressError", fmt.Sprintf("解压失败: %v", err))
-				return
-			}
-			defer gzipReader.Close()
-
-			var decompressedData bytes.Buffer
-			if _, err := decompressedData.ReadFrom(gzipReader); err != nil {
-				fmt.Printf("❌ 解压数据失败: %v\n", err)
-				w.sendErrorResponse("DecompressError", fmt.Sprintf("解压失败: %v", err))
-				return
-			}
-
-			// 使用解压后的数据继续处理
-			message = decompressedData.Bytes()
-
-			// 构建解压后的命令消息
-			var cmdMsg CommandMessage
-			cmdMsg.Type = compressedMsg.Type
-			cmdMsg.RequestId = compressedMsg.RequestId
-			if err := json.Unmarshal(message, &cmdMsg.Data); err != nil {
-				fmt.Printf("❌ 解析解压后的命令数据失败: %v\n", err)
-				w.sendErrorResponse("ParseError", fmt.Sprintf("解析命令失败: %v", err))
-				return
-			}
-
-			if cmdMsg.Type != "call" {
-				w.routeCommand(cmdMsg)
-			}
-		} else {
-			// 处理普通消息
-			var cmdMsg CommandMessage
-			if err := json.Unmarshal(message, &cmdMsg); err != nil {
-				fmt.Printf("❌ 解析命令消息失败: %v\n", err)
-				w.sendErrorResponse("ParseError", fmt.Sprintf("解析命令失败: %v", err))
-				return
-			}
-			if cmdMsg.Type != "call" {
-				w.routeCommand(cmdMsg)
-			}
-		}
-
-	default:
-		fmt.Printf("📨 收到未知类型消息: %d\n", messageType)
-	}
-}
-
-// routeCommand 路由命令到对应的处理函数
-func (w *WebSocketReporter) routeCommand(cmd CommandMessage) {
-	jsonBytes, errs := json.Marshal(cmd)
-	if errs != nil {
-		fmt.Println("Error marshaling JSON:", errs)
-		return
-	}
-
-	fmt.Println("🔔 收到命令: ", string(jsonBytes))
+func (w *WebSocketReporter) routeCommand(cmd CommandMessage) CommandResponse {
 	var err error
 	var response CommandResponse
 
@@ -558,18 +269,15 @@ func (w *WebSocketReporter) routeCommand(cmd CommandMessage) {
 		response.Type = "UnknownCommandResponse"
 	}
 
-	// 发送响应
-	if err != nil {
-		saveConfig()
-		response.Success = false
-		response.Message = err.Error()
-	} else {
-		saveConfig()
-		response.Success = true
-		response.Message = "OK"
+	if err == nil && cmd.Type != "TcpPing" && cmd.Type != "SetProtocol" {
+		err = saveConfig()
 	}
-
-	w.sendResponse(response)
+	response.Success = err == nil
+	response.Message = "OK"
+	if err != nil {
+		response.Message = err.Error()
+	}
+	return response
 }
 
 // Service 命令处理函数
@@ -811,172 +519,21 @@ func (w *WebSocketReporter) handleSetProtocol(data interface{}) error {
 		return fmt.Errorf("解析协议设置失败: %v", err)
 	}
 
-	// 读取当前值作为默认
-	httpVal, tlsVal, socksVal := 0, 0, 0
-
+	flags := w.client.Protocols()
 	if req.HTTP != nil {
-		if *req.HTTP != 0 && *req.HTTP != 1 {
-			return fmt.Errorf("http 取值必须为0或1")
-		}
-		httpVal = *req.HTTP
+		flags.HTTP = *req.HTTP
 	}
 	if req.TLS != nil {
-		if *req.TLS != 0 && *req.TLS != 1 {
-			return fmt.Errorf("tls 取值必须为0或1")
-		}
-		tlsVal = *req.TLS
+		flags.TLS = *req.TLS
 	}
 	if req.SOCKS != nil {
-		if *req.SOCKS != 0 && *req.SOCKS != 1 {
-			return fmt.Errorf("socks 取值必须为0或1")
-		}
-		socksVal = *req.SOCKS
+		flags.Socks = *req.SOCKS
 	}
-
-	// 设置至 service，全量传递（未提供的值沿用0）
-	service.SetProtocolBlock(httpVal, tlsVal, socksVal)
-
-	// 同步写入本地 config.json
-	if err := updateLocalConfigJSON(httpVal, tlsVal, socksVal); err != nil {
-		return fmt.Errorf("写入config.json失败: %v", err)
-	}
-	return nil
-}
-
-// updateLocalConfigJSON 将 http/tls/socks 写入工作目录下的 config.json
-func updateLocalConfigJSON(httpVal int, tlsVal int, socksVal int) error {
-	path := "config.json"
-
-	// 读取现有配置
-	type LocalConfig struct {
-		Addr   string `json:"addr"`
-		Secret string `json:"secret"`
-		Http   int    `json:"http"`
-		Tls    int    `json:"tls"`
-		Socks  int    `json:"socks"`
-	}
-
-	var cfg LocalConfig
-	if b, err := os.ReadFile(path); err == nil {
-		_ = json.Unmarshal(b, &cfg)
-	}
-
-	cfg.Http = httpVal
-	cfg.Tls = tlsVal
-	cfg.Socks = socksVal
-
-	// 写回
-	data, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
+	if err := w.client.SetProtocols(flags); err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0644)
-}
-
-// handleCall 处理服务端的call回调消息
-func (w *WebSocketReporter) handleCall(data interface{}) error {
-	// 解析call数据
-	jsonData, err := json.Marshal(data)
-	if err != nil {
-		return fmt.Errorf("序列化call数据失败: %v", err)
-	}
-
-	// 可以根据call的具体内容进行不同的处理
-	var callData map[string]interface{}
-	if err := json.Unmarshal(jsonData, &callData); err != nil {
-		return fmt.Errorf("解析call数据失败: %v", err)
-	}
-
-	fmt.Printf("🔔 收到服务端call回调: %v\n", callData)
-
-	// 根据call的类型执行不同的操作
-	if callType, exists := callData["type"]; exists {
-		switch callType {
-		case "ping":
-			fmt.Printf("📡 收到ping，发送pong回应\n")
-			// 可以在这里发送pong响应
-		case "info_request":
-			fmt.Printf("📊 服务端请求额外信息\n")
-			// 可以在这里发送额外的系统信息
-		case "command":
-			fmt.Printf("⚡ 服务端发送执行命令\n")
-			// 可以在这里执行特定命令
-		default:
-			fmt.Printf("❓ 未知的call类型: %v\n", callType)
-		}
-	}
-
-	// 简单返回成功，表示call已被处理
+	service.SetProtocolBlock(flags)
 	return nil
-}
-
-// sendResponse 发送响应消息到服务端
-func (w *WebSocketReporter) sendResponse(response CommandResponse) {
-	w.connMutex.Lock()
-	defer w.connMutex.Unlock()
-
-	if w.conn == nil || !w.connected {
-		fmt.Printf("❌ 无法发送响应：连接未建立\n")
-		return
-	}
-
-	jsonData, err := json.Marshal(response)
-	if err != nil {
-		fmt.Printf("❌ 序列化响应失败: %v\n", err)
-		return
-	}
-
-	var messageData []byte
-
-	// 如果有加密器，则加密数据
-	if w.aesCrypto != nil {
-		encryptedData, err := w.aesCrypto.Encrypt(jsonData)
-		if err != nil {
-			fmt.Printf("⚠️ 加密响应失败，发送原始数据: %v\n", err)
-			messageData = jsonData
-		} else {
-			// 创建加密消息包装器
-			encryptedMessage := map[string]interface{}{
-				"encrypted": true,
-				"data":      encryptedData,
-				"timestamp": time.Now().Unix(),
-			}
-			messageData, err = json.Marshal(encryptedMessage)
-			if err != nil {
-				fmt.Printf("⚠️ 序列化加密响应失败，发送原始数据: %v\n", err)
-				messageData = jsonData
-			}
-		}
-	} else {
-		messageData = jsonData
-	}
-
-	// 检查消息大小，如果超过10MB则记录警告
-	if len(messageData) > 10*1024*1024 {
-		fmt.Printf("⚠️ 响应消息过大 (%.2f MB)，可能会被拒绝\n", float64(len(messageData))/(1024*1024))
-	}
-
-	// 设置较长的写入超时，以应对大消息
-	timeout := 5 * time.Second
-	if len(messageData) > 1024*1024 {
-		timeout = 30 * time.Second
-	}
-
-	w.conn.SetWriteDeadline(time.Now().Add(timeout))
-	if err := w.conn.WriteMessage(websocket.TextMessage, messageData); err != nil {
-		fmt.Printf("❌ 发送响应失败: %v\n", err)
-		w.connected = false
-	}
-}
-
-// sendErrorResponse 发送错误响应
-func (w *WebSocketReporter) sendErrorResponse(responseType, message string) {
-	response := CommandResponse{
-		Type:    responseType,
-		Success: false,
-		Message: message,
-	}
-	w.sendResponse(response)
 }
 
 // getUptime 获取系统开机时间（秒）
@@ -1017,7 +574,7 @@ func getCPUInfo() CPUInfo {
 	var cpuInfo CPUInfo
 
 	// 获取CPU使用率
-	percentages, err := cpu.Percent(time.Second, false)
+	percentages, err := cpu.Percent(0, false)
 	if err == nil && len(percentages) > 0 {
 		cpuInfo.Usage = percentages[0]
 	}
@@ -1037,23 +594,6 @@ func getMemoryInfo() MemoryInfo {
 	memInfo.Usage = vmStat.UsedPercent
 
 	return memInfo
-}
-
-// StartWebSocketReporterWithConfig 使用配置字段启动WebSocket报告器
-func StartWebSocketReporterWithConfig(addr string, secret string, http int, tls int, socks int, version string) *WebSocketReporter {
-
-	// 构建初始 WebSocket URL
-	fullURL := "ws://" + addr + "/system-info?type=1&secret=" + secret + "&version=" + version + "&http=" + strconv.Itoa(http) + "&tls=" + strconv.Itoa(tls) + "&socks=" + strconv.Itoa(socks)
-
-	fmt.Printf("🔗 WebSocket连接URL: %s\n", fullURL)
-
-	reporter := NewWebSocketReporter(fullURL, secret)
-	// 保存 addr, secret, version 供重连时使用
-	reporter.addr = addr
-	reporter.secret = secret
-	reporter.version = version
-	reporter.Start()
-	return reporter
 }
 
 // handleTcpPing 处理TCP ping诊断命令

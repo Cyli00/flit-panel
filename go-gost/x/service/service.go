@@ -3,16 +3,15 @@ package service
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/go-gost/x/agent"
 	"io"
-	"log"
 	"net"
-	"os"
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-gost/core/admission"
@@ -44,32 +43,13 @@ type options struct {
 	logger         logger.Logger
 }
 
-var isTls = 0
+var protocolBlock atomic.Pointer[agent.Protocols]
 
-var isHttp = 0
-
-var isSocks = 0
-
-var needWrap = false
-
-// SetProtocolBlock sets protocol blocking switches and recomputes wrapper need
-func SetProtocolBlock(httpOn int, tlsOn int, socksOn int) {
-    isHttp = httpOn
-    isTls = tlsOn
-    isSocks = socksOn
-    needWrap = isTls+isSocks+isHttp > 0
+func SetProtocolBlock(flags agent.Protocols) {
+	protocolBlock.Store(&flags)
 }
 
 type Option func(opts *options)
-
-func init() {
-	_, err := LoadConfig("config.json")
-	fmt.Println("config.json loaded")
-	if err != nil {
-		log.Fatal(err)
-	}
-	needWrap = isTls+isSocks+isHttp > 0
-}
 
 func AdmissionOption(admission admission.Admission) Option {
 	return func(opts *options) {
@@ -287,7 +267,7 @@ func (s *defaultService) Serve() error {
 				}()
 			}
 
-			if needWrap {
+			if flags := protocolBlock.Load(); flags != nil && *flags != (agent.Protocols{}) {
 				conn = wrapConnPDetection(conn)
 			}
 
@@ -472,17 +452,21 @@ func detectProtocol(data []byte, conn net.Conn) (blocked bool) {
 		return false
 	}
 
-	if isHttp == 1 && detectHTTP(data) {
+	flags := protocolBlock.Load()
+	if flags == nil {
+		return false
+	}
+	if flags.HTTP == 1 && detectHTTP(data) {
 		conn.Close()
 		return true
 	}
 
-	if isTls == 1 && detectTLS(data) {
+	if flags.TLS == 1 && detectTLS(data) {
 		conn.Close()
 		return true
 	}
 
-	if isSocks == 1 && detectSOCKS(data) {
+	if flags.Socks == 1 && detectSOCKS(data) {
 		conn.Close()
 		return true
 	}
@@ -560,36 +544,4 @@ func detectSOCKS(data []byte) bool {
 		}
 	}
 	return false
-}
-
-// Config 配置结构体
-type Config struct {
-	Addr   string `json:"addr"`
-	Secret string `json:"secret"`
-	Http   int    `json:"http"`
-	Tls    int    `json:"tls"`
-	Socks  int    `json:"socks"`
-}
-
-func LoadConfig(configPath string) (string, error) {
-	if _, err := os.Stat(configPath); os.IsNotExist(err) {
-		return "", fmt.Errorf("配置文件不存在: %s", configPath)
-	}
-
-	data, err := os.ReadFile(configPath)
-	if err != nil {
-		return "", fmt.Errorf("读取配置文件失败: %v", err)
-	}
-
-	var config Config
-	if err := json.Unmarshal(data, &config); err != nil {
-		return "", fmt.Errorf("解析配置文件失败: %v", err)
-	}
-
-	isTls = config.Tls
-	isSocks = config.Socks
-	isHttp = config.Http
-
-	return "", nil
-
 }

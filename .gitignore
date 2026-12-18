@@ -216,6 +216,7 @@ secrets.json
 
 # Go-gost 特定配置文件
 go-gost/config.json
+agent-pki/
 go-gost/gost.json
 
 # ==========================================
