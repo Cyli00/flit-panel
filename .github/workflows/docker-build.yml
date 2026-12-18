@@ -47,11 +47,6 @@ jobs:
           cache-dependency-path: |
             go-gost/go.sum
             go-gost/x/go.sum
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
-        with:
-          distribution: temurin
-          java-version: '21'
-          cache: maven
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: '20.19.0'
@@ -91,8 +86,12 @@ jobs:
           for run in 1 2; do
             for sql in doc/migrations/*.sql; do query < "$sql"; done
           done
-          cd springboot-backend
-          mvn -B -ntp verify -Dtest='PasswordUtilTest,LogAspectMaskTest,PanelIT'
+          docker run --rm --network host --user "$(id -u):$(id -g)" \
+            -e FLIT_IT_DB_URL -e FLIT_IT_DB_USER -e FLIT_IT_DB_PASSWORD -e FLIT_AGENT_BIN=/agents \
+            -e MAVEN_USER_HOME=/tmp/.m2 -e MAVEN_CONFIG=/tmp/.m2 -e MAVEN_OPTS=-Duser.home=/tmp \
+            -v "$FLIT_AGENT_BIN:/agents:ro" -v "$PWD/springboot-backend:/app" -w /app \
+            maven:3.10.3-eclipse-temurin-21@sha256:f730a52ec8fe6a7d1de467e7e06f5dc002691ef6c631ef6b7fb166f56b6e1ba2 \
+            timeout 900 ./mvnw -B -ntp verify -Dtest='PasswordUtilTest,LogAspectMaskTest,PanelIT'
       - name: Check frontend
         working-directory: vite-frontend
         run: npm ci && npm run build
