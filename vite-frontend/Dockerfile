@@ -4,9 +4,11 @@ FROM node:20.19.0 AS builder
 WORKDIR /app
 
 COPY package*.json ./
-RUN npm install
+RUN npm ci
 
 COPY . .
+ARG FLIT_VERSION=dev
+ENV VITE_FLIT_VERSION=$FLIT_VERSION
 RUN npm run build
 
 # 生产阶段
