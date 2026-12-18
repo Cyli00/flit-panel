@@ -63,11 +63,26 @@ class PanelIT {
     private static final long FAR_FUTURE = 4102444800000L; // 2100-01-01
     private static final String NODE_SECRET = "it-node-secret-0123456789";
 
+    private static final int LEGACY_PORT = portForTest();
+    private static final int TLS_PORT = portForTest();
+
+    private static int portForTest() {
+        try (var socket = new java.net.ServerSocket(0)) {
+            return socket.getLocalPort();
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
+
     @DynamicPropertySource
     static void props(DynamicPropertyRegistry r) {
         r.add("spring.datasource.url", () -> System.getenv("FLIT_IT_DB_URL"));
         r.add("spring.datasource.username", () -> env("FLIT_IT_DB_USER", "gost"));
         r.add("spring.datasource.password", () -> env("FLIT_IT_DB_PASSWORD", "gosttest"));
+        r.add("agent.port", () -> TLS_PORT);
+        r.add("agent.legacy-port", () -> LEGACY_PORT);
+        r.add("agent.legacy-until", () -> java.time.Instant.now().plusSeconds(600).toString());
+        r.add("agent.pki-dir", () -> System.getProperty("java.io.tmpdir") + "/flit-test-" + TLS_PORT);
         r.add("jwt-secret", () -> "integration-test-jwt-secret");
         r.add("ws-token-recheck-ms", () -> "0");
         r.add("ws-session-sweep-ms", () -> "500");
@@ -104,7 +119,7 @@ class PanelIT {
         nodeId = insert("INSERT INTO node(name, secret, ip, server_ip, port_sta, port_end, created_time, status) VALUES (?,?,?,?,?,?,?,1)",
                 "it-node", NODE_SECRET, "127.0.0.1", "127.0.0.1", 10000, 10100, now);
         node = new FakeGostNode(NODE_SECRET);
-        node.connect(port);
+        node.connect(LEGACY_PORT);
         node.clear();
     }
 
@@ -192,8 +207,9 @@ class PanelIT {
         body.put("n", serviceName);
         body.put("u", 10);
         body.put("d", 10);
-        String resp = rest.postForObject("/flow/upload?secret=" + NODE_SECRET,
-                new HttpEntity<>(body.toJSONString(), jsonHeaders()), String.class);
+        String encrypted = new com.admin.common.utils.AESCrypto(NODE_SECRET).encrypt(body.toJSONString());
+        String resp = rest.postForObject("http://127.0.0.1:" + LEGACY_PORT + "/flow/upload?secret=" + NODE_SECRET,
+                new HttpEntity<>(JSON.toJSONString(Map.of("encrypted", true, "data", encrypted)), jsonHeaders()), String.class);
         assertEquals("ok", resp);
     }
 
@@ -476,6 +492,17 @@ class PanelIT {
     // ---------------------------------------------------------------- 审查补测：日志与 WebSocket
 
     @Test
+    void panelAndLegacyPortsAreIsolated() {
+        String query = "/flow/upload?secret=" + NODE_SECRET;
+        assertEquals(403, rest.postForEntity(query, "{}", String.class).getStatusCodeValue());
+        String legacy = "http://127.0.0.1:" + LEGACY_PORT;
+        assertEquals(403, rest.postForEntity(legacy + "/api/v1/node/list", "{}", String.class).getStatusCodeValue());
+        assertEquals(400, rest.postForEntity(legacy + query,
+                new HttpEntity<>("{}", jsonHeaders()), String.class).getStatusCodeValue());
+        assertEquals(403, rest.postForEntity(legacy + "/agent/enroll", "{}", String.class).getStatusCodeValue());
+    }
+
+    @Test
     void installCommandSecretNeverReachesLogs() {
         jdbc.update("DELETE FROM vite_config WHERE name='ip'");
         jdbc.update("INSERT INTO vite_config(id, name, value, time) SELECT COALESCE(MAX(id),0)+1, 'ip', 'panel.example.test:6365', 0 FROM vite_config");
@@ -488,13 +515,85 @@ class PanelIT {
             b.put("id", nodeId);
             JSONObject r = post("/api/v1/node/install", adminToken(), b);
             assertEquals(0, r.getIntValue("code"), r.toJSONString());
-            assertTrue(r.getString("data").contains(NODE_SECRET), "接口本身应返回带密钥的命令");
+            assertFalse(r.getString("data").contains(NODE_SECRET));
+            assertTrue(r.getString("data").contains("--enroll"));
         } finally {
             root.detachAppender(appender);
         }
         assertFalse(appender.list.isEmpty(), "没有捕获到请求日志");
         for (ILoggingEvent e : appender.list) {
             assertFalse(e.getFormattedMessage().contains(NODE_SECRET), "日志里出现了节点密钥: " + e.getFormattedMessage());
+        }
+    }
+
+    private String invitation(long id) {
+        JSONObject response = post("/api/v1/node/install", adminToken(), Map.of("id", id));
+        assertEquals(0, response.getIntValue("code"));
+        String command = response.getString("data");
+        return command.split("printf '%s' '")[1].split("'")[0];
+    }
+
+    private void online(long id, LiveAgent process, String version) throws Exception {
+        for (int i = 0; i < 80; i++) {
+            process.assertRunning();
+            if (jdbc.queryForObject("SELECT count(*) FROM node WHERE id=? AND status=1 AND version=?",
+                    Integer.class, id, version) == 1) {
+                return;
+            }
+            Thread.sleep(150);
+        }
+        fail("真实节点未按期上线 " + version);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    @EnabledIfEnvironmentVariable(named = "FLIT_AGENT_BIN", matches = ".+")
+    void mixedAgentsKeepExistingTunnel(boolean entryFirst, @org.junit.jupiter.api.io.TempDir java.nio.file.Path temp) throws Exception {
+        jdbc.update("INSERT INTO vite_config(name,value,time) VALUES ('ip',?,0) ON DUPLICATE KEY UPDATE value=VALUES(value)",
+                "127.0.0.1:" + TLS_PORT);
+        String inSecret = UUID.randomUUID().toString();
+        String outSecret = UUID.randomUUID().toString();
+        String sql = "INSERT INTO node(name, secret, ip, server_ip, port_sta, port_end, created_time, status) VALUES (?,?, '127.0.0.1','127.0.0.1',?,?,1,0)";
+        long in = insert(sql, "entry", inSecret, 18000, 18010);
+        long out = insert(sql, "exit", outSecret, 18100, 18110);
+        long t = tunnel("mixed");
+        jdbc.update("UPDATE tunnel SET type=2,in_node_id=?,out_node_id=? WHERE id=?", in, out, t);
+        try (LiveAgent entry = new LiveAgent(temp.resolve("entry"), LEGACY_PORT, inSecret);
+             LiveAgent exit = new LiveAgent(temp.resolve("exit"), LEGACY_PORT, outSecret);
+             var echo = new java.net.ServerSocket(0, 4, java.net.InetAddress.getByName("127.0.0.1"));
+             var udp = new java.net.DatagramSocket(echo.getLocalPort(), echo.getInetAddress())) {
+            entry.start(true);
+            exit.start(true);
+            online(in, entry, "1.2.4");
+            online(out, exit, "1.2.4");
+            JSONObject created = post("/api/v1/forward/create", adminToken(), Map.of(
+                    "name", "mixed", "tunnelId", t, "inPort", 18000, "remoteAddr", "127.0.0.1:" + echo.getLocalPort()));
+            assertEquals(0, created.getIntValue("code"), created.getString("msg"));
+            LiveAgent.tcpRoundTrip(18000, echo);
+            LiveAgent.udpRoundTrip(18000, udp);
+            LiveAgent first = entryFirst ? entry : exit;
+            LiveAgent second = entryFirst ? exit : entry;
+            long firstId = entryFirst ? in : out;
+            long secondId = entryFirst ? out : in;
+            first.migrate(invitation(firstId));
+            online(firstId, first, "1.3.0");
+            first.check(true);
+            LiveAgent.tcpRoundTrip(18000, echo);
+            LiveAgent.udpRoundTrip(18000, udp);
+            second.migrate(invitation(secondId));
+            online(secondId, second, "1.3.0");
+            LiveAgent.tcpRoundTrip(18000, echo);
+            LiveAgent.udpRoundTrip(18000, udp);
+            String old = "http://127.0.0.1:" + LEGACY_PORT + "/flow/config?secret=" + inSecret;
+            assertEquals(403, rest.postForEntity(old, "{}", String.class).getStatusCodeValue());
+            Long forwardId = jdbc.queryForObject("SELECT id FROM forward WHERE tunnel_id=?", Long.class, t);
+            assertEquals(0, post("/api/v1/forward/pause", adminToken(), Map.of("id", forwardId)).getIntValue("code"));
+            assertEquals(0, post("/api/v1/forward/resume", adminToken(), Map.of("id", forwardId)).getIntValue("code"));
+            LiveAgent.tcpRoundTrip(18000, echo);
+            first.renew();
+            assertEquals(0, post("/api/v1/node/revoke", adminToken(), Map.of("id", firstId)).getIntValue("code"));
+            first.check(false);
+            second.check(true);
         }
     }
 

@@ -6,6 +6,7 @@ import (
 	"github.com/go-gost/core/auth"
 	"github.com/go-gost/core/logger"
 	"github.com/go-gost/core/service"
+	"github.com/go-gost/x/agent"
 	api_service "github.com/go-gost/x/api/service"
 	xauth "github.com/go-gost/x/auth"
 	"github.com/go-gost/x/config"
@@ -16,6 +17,7 @@ import (
 	metrics "github.com/go-gost/x/metrics/service"
 	"github.com/go-gost/x/registry"
 	xservice "github.com/go-gost/x/service"
+	"github.com/go-gost/x/socket"
 	"github.com/judwhite/go-svc"
 	"net/http"
 	"os"
@@ -26,6 +28,7 @@ import (
 )
 
 type program struct {
+	client       *agent.Client
 	srvApi       service.Service
 	srvMetrics   service.Service
 	srvProfiling *http.Server
@@ -73,6 +76,8 @@ func (p *program) Start() error {
 	ctx, cancel := context.WithCancel(context.Background())
 	p.cancel = cancel
 	go p.reload(ctx)
+	go p.client.Maintain(ctx)
+	go socket.Report(ctx, p.client)
 
 	go func() {
 		select {
