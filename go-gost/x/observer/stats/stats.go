@@ -66,9 +66,8 @@ func (s *Stats) Get(kind stats.Kind) uint64 {
 	return 0
 }
 
-func (s *Stats) ResetTraffic(reportedInputBytes, reportedOutputBytes uint64) {
-	s.inputBytes.Store(reportedInputBytes)
-	s.outputBytes.Store(reportedOutputBytes)
+func (s *Stats) TakeTraffic() (uint64, uint64) {
+	return s.inputBytes.Swap(0), s.outputBytes.Swap(0)
 }
 
 func (s *Stats) Reset() {
