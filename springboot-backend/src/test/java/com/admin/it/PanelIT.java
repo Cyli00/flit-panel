@@ -711,6 +711,43 @@ class PanelIT {
     }
 
     @Test
+    void everyCaptchaTypeRendersAndAnUnsolvedChallengeCannotAuthorizeLogin() throws Exception {
+        user("challenge-user", md5("Passw0rd!"), 100, 0);
+        jdbc.update("DELETE FROM vite_config WHERE name IN ('captcha_enabled', 'captcha_type')");
+        try {
+            jdbc.update("INSERT INTO vite_config(name, value, time) VALUES ('captcha_enabled','true',0),('captcha_type','RANDOM',0)");
+            assertEquals(1, post("/api/v1/captcha/check", null, "{}").getIntValue("data"));
+            assertNull(login("challenge-user", "Passw0rd!"));
+            Set<String> challenges = new HashSet<>();
+            for (String type : List.of("SLIDER", "WORD_IMAGE_CLICK", "ROTATE", "CONCAT")) {
+                jdbc.update("UPDATE vite_config SET value=? WHERE name='captcha_type'", type);
+                JSONObject challenge = post("/api/v1/captcha/generate", null, "{}");
+                String id = challenge.getString("id");
+                assertNotNull(id, type);
+                assertFalse(id.isBlank());
+                assertTrue(challenges.add(id));
+                JSONObject image = challenge.getJSONObject("captcha");
+                assertNotNull(image);
+                assertEquals(type, image.getString("type"));
+                assertFalse(image.containsKey("id"));
+                String data = image.getString("backgroundImage");
+                assertTrue(data.startsWith("data:image/"));
+                byte[] raw = Base64.getDecoder().decode(data.substring(data.indexOf(',') + 1));
+                var picture = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(raw));
+                assertNotNull(picture);
+                assertTrue(picture.getWidth() > 0 && picture.getHeight() > 0);
+                JSONObject login = post("/api/v1/user/login", null, Map.of("username", "challenge-user",
+                        "password", "Passw0rd!", "captchaId", id));
+                assertNotEquals(0, login.getIntValue("code"));
+                assertNull(login.get("data"));
+            }
+            assertNotEquals(0, post("/api/v1/captcha/verify", null, "{}").getIntValue("code"));
+        } finally {
+            jdbc.update("DELETE FROM vite_config WHERE name IN ('captcha_enabled', 'captcha_type')");
+        }
+    }
+
+    @Test
     void installCommandSecretNeverReachesLogs() throws Exception {
         jdbc.update("DELETE FROM vite_config WHERE name='ip'");
         jdbc.update("INSERT INTO vite_config(id, name, value, time) SELECT COALESCE(MAX(id),0)+1, 'ip', 'panel.example.test:6365', 0 FROM vite_config");
