@@ -52,7 +52,7 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * 端到端集成测试：真实 Spring Boot 面板 + 真实 MySQL + 假 gost 节点（只在本进程内）。
  * <p>
- * 需要环境变量 FLIT_IT_DB_URL（例如 jdbc:mysql://127.0.0.1:13306/gost?useSSL=false&allowPublicKeyRetrieval=true），
+ * 需要环境变量 FLIT_IT_DB_URL，使用独立的 flit_test 数据库和 VERIFY_IDENTITY，
  * 以及 FLIT_IT_DB_USER / FLIT_IT_DB_PASSWORD。没有设置时整组测试跳过。
  * 数据库需先导入仓库根目录的 gost.sql。测试会清空业务表（保留 id=1 的管理员和 vite_config）。
  */
@@ -77,7 +77,12 @@ class PanelIT {
 
     @DynamicPropertySource
     static void props(DynamicPropertyRegistry r) {
-        r.add("spring.datasource.url", () -> System.getenv("FLIT_IT_DB_URL"));
+        String url = System.getenv("FLIT_IT_DB_URL");
+        if (!url.matches("jdbc:mysql://[a-zA-Z0-9.:-]+/flit_test[?].*")
+                || !Arrays.asList(url.substring(url.indexOf('?') + 1).split("&")).contains("sslMode=VERIFY_IDENTITY")) {
+            throw new IllegalArgumentException("集成测试仅允许在启用 VERIFY_IDENTITY 的 flit_test 测试库中执行");
+        }
+        r.add("spring.datasource.url", () -> url);
         r.add("spring.datasource.username", () -> env("FLIT_IT_DB_USER", "gost"));
         r.add("spring.datasource.password", () -> env("FLIT_IT_DB_PASSWORD", "gosttest"));
         r.add("agent.port", () -> TLS_PORT);
@@ -114,6 +119,9 @@ class PanelIT {
 
     @BeforeEach
     void setUp() throws Exception {
+        if (!"flit_test".equals(jdbc.queryForObject("SELECT DATABASE()", String.class))) {
+            throw new IllegalStateException("拒绝清空非测试库");
+        }
         for (String t : new String[]{"forward", "user_tunnel", "tunnel", "node", "speed_limit", "statistics_flow"}) {
             jdbc.update("DELETE FROM `" + t + "`");
         }
@@ -640,6 +648,14 @@ class PanelIT {
     }
 
     @Test
+    void databaseRequiresVerifiedTlsAndUsesRestrictedAccount() {
+        String protocol = jdbc.queryForObject("SHOW SESSION STATUS LIKE 'Ssl_version'", (rs, i) -> rs.getString(2));
+        assertTrue(Set.of("TLSv1.2", "TLSv1.3").contains(protocol));
+        assertThrows(org.springframework.dao.DataAccessException.class, () ->
+                jdbc.execute("CREATE TABLE should_not_be_allowed (id INT PRIMARY KEY)"));
+    }
+
+    @Test
     void composeHealthProbeIsAvailableOnlyOnPanelPort() {
         var health = rest.getForEntity("/flow/test", String.class);
         assertEquals(200, health.getStatusCode().value());
@@ -880,8 +896,16 @@ class PanelIT {
             }
         });
         try {
-            node.sendRaw("{\"memory_usage\":1}");
-            assertNotNull(received.poll(5, TimeUnit.SECONDS), "有效 token 时应收到节点推送");
+            String report = null;
+            for (int attempt = 0; attempt < 20 && report == null; attempt++) {
+                node.sendRaw("{\"memory_usage\":1}");
+                report = received.poll(250, TimeUnit.MILLISECONDS);
+            }
+            assertNotNull(report, "已授权的管理员应收到节点推送");
+            JSONObject update = JSON.parseObject(report);
+            assertEquals("info", update.getString("type"));
+            assertEquals(nodeId, update.getLongValue("id"));
+            assertEquals(1, update.getJSONObject("data").getIntValue("memory_usage"));
             jdbc.update("UPDATE `user` SET status=0 WHERE id=?", u);
             assertEquals(1008, closed.get(5, TimeUnit.SECONDS).getCode());
         } finally {

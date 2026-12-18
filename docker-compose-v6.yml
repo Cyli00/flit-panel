@@ -1,19 +1,27 @@
 services:
   mysql:
-    image: mysql:5.7
+    image: mysql:8.4.13.1@sha256:2eefa37102820b382a2655dd5f0d3c237dc9e7101881cf8606f0552b134676ac
     container_name: gost-mysql
     restart: unless-stopped
     environment:
-      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:-${DB_PASSWORD}}
+      MYSQL_ROOT_HOST: localhost
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?DB_ROOT_PASSWORD required}
       MYSQL_DATABASE: ${DB_NAME}
       MYSQL_USER: ${DB_USER}
       MYSQL_PASSWORD: ${DB_PASSWORD}
       TZ: Asia/Shanghai
     volumes:
-      - mysql_data:/var/lib/mysql
-      - ./gost.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      - mysql_data_84:/var/lib/mysql
+      - ./gost.sql:/docker-entrypoint-initdb.d/10-panel.sql:ro
+      - ./.flit-db-tls/app-grants.sh:/docker-entrypoint-initdb.d/20-grants.sh:ro
+      - ./.flit-db-tls/server:/etc/flit-db:ro
     command: >
-      --default-authentication-plugin=mysql_native_password
+      --require-secure-transport=ON
+      --ssl-ca=/etc/flit-db/ca.crt
+      --ssl-cert=/etc/flit-db/server.crt
+      --ssl-key=/etc/flit-db/server.key
+      --tls-version=TLSv1.2,TLSv1.3
+      --local-infile=OFF
       --character-set-server=utf8mb4
       --collation-server=utf8mb4_unicode_ci
       --max_connections=1000
@@ -21,8 +29,15 @@ services:
     networks:
       - gost-network
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
-      timeout: 10s
+      test:
+        - CMD-SHELL
+        - >-
+          MYSQL_PWD="$${MYSQL_PASSWORD}" mysql -hmysql -u"$${MYSQL_USER}"
+          --ssl-mode=VERIFY_IDENTITY --ssl-ca=/etc/flit-db/ca.crt
+          "$${MYSQL_DATABASE}" -e 'SELECT revision FROM subscription_key LIMIT 0; SELECT batch FROM flow_receipt LIMIT 0'
+      interval: 10s
+      timeout: 8s
+      start_period: 60s
       retries: 10
 
   backend:
@@ -51,6 +66,7 @@ services:
     volumes:
       - backend_logs:/app/logs
       - agent_pki:/app/agent-pki
+      - ./.flit-db-tls/client:/app/db-tls:ro
     depends_on:
       mysql:
         condition: service_healthy
@@ -77,12 +93,12 @@ services:
 
 
 volumes:
-  mysql_data:
-    name: mysql_data
+  mysql_data_84:
+    name: mysql_data_84
     driver: local
   agent_pki:
     name: flit_agent_pki
-    driver: local
+    external: ${AGENT_PKI_EXTERNAL:-false}
   backend_logs:
     name: backend_logs
     driver: local
