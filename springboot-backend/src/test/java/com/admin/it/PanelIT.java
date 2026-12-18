@@ -1,0 +1,525 @@
+package com.admin.it;
+
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import com.admin.common.utils.JwtUtil;
+import com.admin.common.utils.PasswordUtil;
+import com.admin.entity.User;
+import com.admin.mapper.UserMapper;
+import com.alibaba.fastjson.JSON;
+import com.alibaba.fastjson.JSONArray;
+import com.alibaba.fastjson.JSONObject;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.boot.web.server.LocalServerPort;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.support.GeneratedKeyHolder;
+import org.springframework.jdbc.support.KeyHolder;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.slf4j.LoggerFactory;
+import org.springframework.web.socket.CloseStatus;
+import org.springframework.web.socket.TextMessage;
+import org.springframework.web.socket.WebSocketSession;
+import org.springframework.web.socket.client.standard.StandardWebSocketClient;
+import org.springframework.web.socket.handler.TextWebSocketHandler;
+
+import javax.sql.DataSource;
+import java.sql.Connection;
+
+import java.math.BigInteger;
+import java.security.MessageDigest;
+import java.sql.PreparedStatement;
+import java.sql.Statement;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.stream.Collectors;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * 端到端集成测试：真实 Spring Boot 面板 + 真实 MySQL + 假 gost 节点（只在本进程内）。
+ * <p>
+ * 需要环境变量 FLIT_IT_DB_URL（例如 jdbc:mysql://127.0.0.1:13306/gost?useSSL=false&allowPublicKeyRetrieval=true），
+ * 以及 FLIT_IT_DB_USER / FLIT_IT_DB_PASSWORD。没有设置时整组测试跳过。
+ * 数据库需先导入仓库根目录的 gost.sql。测试会清空业务表（保留 id=1 的管理员和 vite_config）。
+ */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@EnabledIfEnvironmentVariable(named = "FLIT_IT_DB_URL", matches = ".+")
+class PanelIT {
+
+    private static final long GB = 1024L * 1024L * 1024L;
+    private static final long FAR_FUTURE = 4102444800000L; // 2100-01-01
+    private static final String NODE_SECRET = "it-node-secret-0123456789";
+
+    @DynamicPropertySource
+    static void props(DynamicPropertyRegistry r) {
+        r.add("spring.datasource.url", () -> System.getenv("FLIT_IT_DB_URL"));
+        r.add("spring.datasource.username", () -> env("FLIT_IT_DB_USER", "gost"));
+        r.add("spring.datasource.password", () -> env("FLIT_IT_DB_PASSWORD", "gosttest"));
+        r.add("jwt-secret", () -> "integration-test-jwt-secret");
+        r.add("ws-token-recheck-ms", () -> "0");
+        r.add("log-dir", () -> env("FLIT_IT_LOG_DIR", System.getProperty("java.io.tmpdir") + "/flit-it-logs"));
+    }
+
+    private static String env(String k, String d) {
+        String v = System.getenv(k);
+        return v == null || v.isEmpty() ? d : v;
+    }
+
+    @LocalServerPort
+    int port;
+    @Autowired
+    TestRestTemplate rest;
+    @Autowired
+    JdbcTemplate jdbc;
+    @Autowired
+    UserMapper userMapper;
+    @Autowired
+    DataSource dataSource;
+
+    FakeGostNode node;
+    long nodeId;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        for (String t : new String[]{"forward", "user_tunnel", "tunnel", "node", "speed_limit", "statistics_flow"}) {
+            jdbc.update("DELETE FROM `" + t + "`");
+        }
+        jdbc.update("DELETE FROM `user` WHERE id <> 1");
+        jdbc.update("DELETE FROM vite_config WHERE name = 'captcha_enabled'");
+        long now = System.currentTimeMillis();
+        nodeId = insert("INSERT INTO node(name, secret, ip, server_ip, port_sta, port_end, created_time, status) VALUES (?,?,?,?,?,?,?,1)",
+                "it-node", NODE_SECRET, "127.0.0.1", "127.0.0.1", 10000, 10100, now);
+        node = new FakeGostNode(NODE_SECRET);
+        node.connect(port);
+        node.clear();
+    }
+
+    @AfterEach
+    void tearDown() throws Exception {
+        if (node != null) node.close();
+    }
+
+    // ---------------------------------------------------------------- helpers
+
+    private long insert(String sql, Object... args) {
+        KeyHolder kh = new GeneratedKeyHolder();
+        jdbc.update(con -> {
+            PreparedStatement ps = con.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS);
+            for (int i = 0; i < args.length; i++) ps.setObject(i + 1, args[i]);
+            return ps;
+        }, kh);
+        return kh.getKey().longValue();
+    }
+
+    private long tunnel(String name) {
+        long now = System.currentTimeMillis();
+        return insert("INSERT INTO tunnel(name, traffic_ratio, in_node_id, in_ip, out_node_id, out_ip, type, protocol, flow, created_time, updated_time, status) " +
+                "VALUES (?,1.0,?,?,?,?,1,'tls',2,?,?,1)", name, nodeId, "127.0.0.1", nodeId, "127.0.0.1", now, now);
+    }
+
+    private long user(String name, String pwdHash, long flowGb, long usedBytes) {
+        long now = System.currentTimeMillis();
+        return insert("INSERT INTO `user`(`user`, pwd, role_id, exp_time, flow, in_flow, out_flow, flow_reset_time, num, created_time, updated_time, status) " +
+                "VALUES (?,?,1,?,?,?,0,0,100,?,?,1)", name, pwdHash, FAR_FUTURE, flowGb, usedBytes, now, now);
+    }
+
+    private long userTunnel(long userId, long tunnelId, long flowGb, long usedBytes) {
+        return insert("INSERT INTO user_tunnel(user_id, tunnel_id, num, flow, in_flow, out_flow, flow_reset_time, exp_time, status) " +
+                "VALUES (?,?,100,?,?,0,0,?,1)", userId, tunnelId, flowGb, usedBytes, FAR_FUTURE);
+    }
+
+    private long forward(long userId, long tunnelId, int inPort) {
+        long now = System.currentTimeMillis();
+        return insert("INSERT INTO forward(user_id, user_name, name, tunnel_id, in_port, remote_addr, strategy, created_time, updated_time, status) " +
+                "VALUES (?,?,?,?,?,?,'fifo',?,?,1)", userId, "u" + userId, "f" + inPort, tunnelId, inPort, "1.1.1.1:80", now, now);
+    }
+
+    private String adminToken() {
+        User admin = userMapper.selectById(1L);
+        return JwtUtil.generateToken(admin);
+    }
+
+    private JSONObject post(String path, String token, Object body) {
+        HttpHeaders h = new HttpHeaders();
+        h.setContentType(MediaType.APPLICATION_JSON);
+        if (token != null) h.set("Authorization", token);
+        String json = body instanceof String ? (String) body : JSON.toJSONString(body);
+        String resp = rest.postForObject("/" + path.replaceFirst("^/", ""), new HttpEntity<>(json, h), String.class);
+        return JSON.parseObject(resp);
+    }
+
+    private String login(String user, String pwd) {
+        Map<String, Object> b = new HashMap<>();
+        b.put("username", user);
+        b.put("password", pwd);
+        JSONObject r = post("/api/v1/user/login", null, b);
+        if (r.getIntValue("code") != 0) return null;
+        return r.getJSONObject("data").getString("token");
+    }
+
+    private static String md5(String s) throws Exception {
+        byte[] d = MessageDigest.getInstance("MD5").digest(s.getBytes());
+        return String.format("%032x", new BigInteger(1, d));
+    }
+
+    private Set<String> pausedServices() {
+        Set<String> names = new HashSet<>();
+        for (FakeGostNode.Command c : node.commands()) {
+            if ("PauseService".equals(c.type)) {
+                JSONArray arr = c.data.getJSONArray("services");
+                for (int i = 0; i < arr.size(); i++) names.add(arr.getString(i));
+            }
+        }
+        return names;
+    }
+
+    private void uploadFlow(String serviceName) {
+        JSONObject body = new JSONObject();
+        body.put("n", serviceName);
+        body.put("u", 10);
+        body.put("d", 10);
+        String resp = rest.postForObject("/flow/upload?secret=" + NODE_SECRET,
+                new HttpEntity<>(body.toJSONString(), jsonHeaders()), String.class);
+        assertEquals("ok", resp);
+    }
+
+    private HttpHeaders jsonHeaders() {
+        HttpHeaders h = new HttpHeaders();
+        h.setContentType(MediaType.APPLICATION_JSON);
+        return h;
+    }
+
+    // ---------------------------------------------------------------- P0: 超限暂停
+
+    @Test
+    void userOverQuotaPausesEveryForwardOfTheUser() {
+        long t1 = tunnel("t1"), t2 = tunnel("t2");
+        long u = user("quota-user", "x", 1, 2 * GB); // 已用 2GB > 1GB 限额
+        long ut1 = userTunnel(u, t1, 100, 0), ut2 = userTunnel(u, t2, 100, 0);
+        long f1 = forward(u, t1, 10001), f2 = forward(u, t1, 10002), f3 = forward(u, t2, 10003);
+
+        uploadFlow(f1 + "_" + u + "_" + ut1);
+
+        Set<String> paused = pausedServices();
+        assertTrue(paused.contains(f1 + "_" + u + "_" + ut1 + "_tcp"), paused.toString());
+        assertTrue(paused.contains(f2 + "_" + u + "_" + ut1 + "_tcp"), "同隧道另一条转发没被暂停: " + paused);
+        assertTrue(paused.contains(f3 + "_" + u + "_" + ut2 + "_tcp"), "其他隧道的转发没被暂停: " + paused);
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM forward WHERE user_id=? AND status=1", Integer.class, u));
+    }
+
+    @Test
+    void tunnelOverQuotaPausesOnlyForwardsInThatTunnel() {
+        long t1 = tunnel("t1"), t2 = tunnel("t2");
+        long u = user("tunnel-user", "x", 100, 0);
+        long ut1 = userTunnel(u, t1, 1, 2 * GB), ut2 = userTunnel(u, t2, 100, 0);
+        long f1 = forward(u, t1, 10001), f2 = forward(u, t1, 10002), f3 = forward(u, t2, 10003);
+
+        uploadFlow(f1 + "_" + u + "_" + ut1);
+
+        Set<String> paused = pausedServices();
+        assertTrue(paused.contains(f1 + "_" + u + "_" + ut1 + "_tcp"), paused.toString());
+        assertTrue(paused.contains(f2 + "_" + u + "_" + ut1 + "_tcp"), "同隧道另一条转发没被暂停: " + paused);
+        assertFalse(paused.contains(f3 + "_" + u + "_" + ut2 + "_tcp"), "不该暂停其他隧道: " + paused);
+        assertEquals(1, jdbc.queryForObject("SELECT status FROM forward WHERE id=?", Integer.class, f3));
+    }
+
+    // ---------------------------------------------------------------- P0: 端口并发分配
+
+    @Test
+    void concurrentCreatesGetDistinctPorts() throws Exception {
+        long t1 = tunnel("t1");
+        String token = adminToken();
+        int n = 20;
+        ExecutorService pool = Executors.newFixedThreadPool(n);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<JSONObject>> futures = new ArrayList<>();
+        for (int i = 0; i < n; i++) {
+            final int idx = i;
+            futures.add(pool.submit(() -> {
+                start.await();
+                Map<String, Object> b = new HashMap<>();
+                b.put("name", "c" + idx);
+                b.put("tunnelId", t1);
+                b.put("remoteAddr", "1.1.1.1:80");
+                return post("/api/v1/forward/create", token, b);
+            }));
+        }
+        start.countDown();
+        for (Future<JSONObject> f : futures) {
+            assertEquals(0, f.get(60, TimeUnit.SECONDS).getIntValue("code"));
+        }
+        pool.shutdown();
+        List<Integer> ports = jdbc.queryForList("SELECT in_port FROM forward WHERE tunnel_id=?", Integer.class, t1);
+        assertEquals(n, ports.size());
+        Map<Integer, Long> dup = ports.stream().collect(Collectors.groupingBy(p -> p, Collectors.counting()));
+        dup.values().removeIf(c -> c == 1);
+        assertTrue(dup.isEmpty(), "重复端口: " + dup);
+    }
+
+    // ---------------------------------------------------------------- 安全：密码与 token
+
+    @Test
+    void legacyMd5PasswordStillLogsInAndIsUpgradedToBcrypt() throws Exception {
+        user("legacy", md5("Passw0rd!"), 100, 0);
+        assertNull(login("legacy", "wrong"));
+        assertNotNull(login("legacy", "Passw0rd!"));
+        String stored = jdbc.queryForObject("SELECT pwd FROM `user` WHERE `user`='legacy'", String.class);
+        assertTrue(stored.startsWith("$fp-hs256-bcrypt$"), "登录后应升级为 BCrypt，实际: " + stored);
+        assertNotNull(login("legacy", "Passw0rd!"));
+        assertNull(login("legacy", "wrong"));
+    }
+
+    @Test
+    void newUsersAreStoredWithBcrypt() {
+        Map<String, Object> b = new HashMap<>();
+        b.put("user", "fresh");
+        b.put("pwd", "Fresh-pass-1");
+        b.put("flow", 10);
+        b.put("num", 5);
+        b.put("expTime", FAR_FUTURE);
+        b.put("flowResetTime", 0);
+        b.put("status", 1);
+        JSONObject r = post("/api/v1/user/create", adminToken(), b);
+        assertEquals(0, r.getIntValue("code"), r.toJSONString());
+        String stored = jdbc.queryForObject("SELECT pwd FROM `user` WHERE `user`='fresh'", String.class);
+        assertTrue(stored.startsWith("$fp-hs256-bcrypt$"), stored);
+        assertNotNull(login("fresh", "Fresh-pass-1"));
+    }
+
+    @Test
+    void tokenStopsWorkingWhenUserIsDisabled() throws Exception {
+        long u = user("to-disable", md5("Passw0rd!"), 100, 0);
+        String token = login("to-disable", "Passw0rd!");
+        assertEquals(0, post("/api/v1/user/package", token, "{}").getIntValue("code"));
+        jdbc.update("UPDATE `user` SET status=0 WHERE id=?", u);
+        assertEquals(401, post("/api/v1/user/package", token, "{}").getIntValue("code"));
+    }
+
+    @Test
+    void tokenStopsWorkingAfterPasswordChange() throws Exception {
+        user("changer", md5("Passw0rd!"), 100, 0);
+        String token = login("changer", "Passw0rd!");
+        Map<String, Object> b = new HashMap<>();
+        b.put("newUsername", "changer");
+        b.put("currentPassword", "Passw0rd!");
+        b.put("newPassword", "N3w-passw0rd");
+        b.put("confirmPassword", "N3w-passw0rd");
+        assertEquals(0, post("/api/v1/user/updatePassword", token, b).getIntValue("code"));
+        assertEquals(401, post("/api/v1/user/package", token, "{}").getIntValue("code"));
+        assertNull(login("changer", "Passw0rd!"));
+        assertNotNull(login("changer", "N3w-passw0rd"));
+    }
+
+    @Test
+    void subStoreAcceptsBcryptPassword() throws Exception {
+        user("sub", md5("Passw0rd!"), 100, 0);
+        assertNotNull(login("sub", "Passw0rd!")); // 触发升级
+        String r = rest.getForObject("/api/v1/open_api/sub_store?user=sub&pwd=Passw0rd!", String.class);
+        assertTrue(r.contains("upload="), r);
+        String bad = rest.getForObject("/api/v1/open_api/sub_store?user=sub&pwd=nope", String.class);
+        assertFalse(bad.contains("upload="), bad);
+    }
+
+    // ---------------------------------------------------------------- 审查补测：登录迁移与并发写
+
+    /** 等到至少 n 条登录迁移的 UPDATE 正在执行（被测试持有的行锁挡住），兼容 MySQL 5.7 和 8.0 */
+    private void awaitLockWaits(int n) throws Exception {
+        long deadline = System.currentTimeMillis() + 15000;
+        while (System.currentTimeMillis() < deadline) {
+            Integer waits = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM information_schema.processlist WHERE command = 'Query' AND info LIKE 'UPDATE user%SET pwd%'",
+                    Integer.class);
+            if (waits != null && waits >= n) return;
+            Thread.sleep(50);
+        }
+        fail("等待行锁超时：登录请求没有走到迁移更新");
+    }
+
+    private int code(String path, String token) {
+        return post(path, token, "{}").getIntValue("code");
+    }
+
+    @Test
+    void concurrentFirstLoginsBothGetWorkingTokens() throws Exception {
+        long u = user("race-login", md5("Passw0rd!"), 100, 0);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try (Connection lock = dataSource.getConnection()) {
+            lock.setAutoCommit(false);
+            // 持有这一行的写锁，让两次登录都校验完旧 MD5、都卡在迁移的 UPDATE 上
+            lock.createStatement().executeQuery("SELECT id FROM `user` WHERE id = " + u + " FOR UPDATE").close();
+            Future<String> a = pool.submit(() -> login("race-login", "Passw0rd!"));
+            Future<String> b = pool.submit(() -> login("race-login", "Passw0rd!"));
+            awaitLockWaits(2);
+            lock.commit();
+            String ta = a.get(30, TimeUnit.SECONDS), tb = b.get(30, TimeUnit.SECONDS);
+            assertNotNull(ta);
+            assertNotNull(tb);
+            assertEquals(0, code("/api/v1/user/package", ta), "第一个 token 不能用");
+            assertEquals(0, code("/api/v1/user/package", tb), "第二个 token 不能用");
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void passwordResetDuringFirstLoginIsNotOverwritten() throws Exception {
+        long u = user("race-reset", md5("Old-passw0rd"), 100, 0);
+        String resetHash = PasswordUtil.hash("New-passw0rd");
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try (Connection admin = dataSource.getConnection()) {
+            admin.setAutoCommit(false);
+            // 模拟管理员重置密码：先写入新哈希但不提交
+            try (PreparedStatement ps = admin.prepareStatement("UPDATE `user` SET pwd = ? WHERE id = ?")) {
+                ps.setString(1, resetHash);
+                ps.setLong(2, u);
+                ps.executeUpdate();
+            }
+            Future<String> oldLogin = pool.submit(() -> login("race-reset", "Old-passw0rd"));
+            awaitLockWaits(1);
+            admin.commit();
+            assertNull(oldLogin.get(30, TimeUnit.SECONDS), "密码已被重置，旧密码这次登录不该成功");
+        } finally {
+            pool.shutdownNow();
+        }
+        assertEquals(resetHash, jdbc.queryForObject("SELECT pwd FROM `user` WHERE id=?", String.class, u),
+                "重置后的新密码被登录迁移覆盖了");
+        assertNull(login("race-reset", "Old-passw0rd"));
+        assertNotNull(login("race-reset", "New-passw0rd"));
+    }
+
+    @Test
+    void longLegacyPasswordKeepsFullLengthAfterMigration() throws Exception {
+        String base = String.join("", Collections.nCopies(10, "abcdefgh")); // 80 字节
+        String pwd = base + "-tail-A";
+        String variant = base + "-tail-B"; // 只有第 72 字节之后不同
+        user("long-pwd", md5(pwd), 100, 0);
+        assertNull(login("long-pwd", variant), "迁移前就该失败");
+        assertNotNull(login("long-pwd", pwd));
+        assertTrue(jdbc.queryForObject("SELECT pwd FROM `user` WHERE `user`='long-pwd'", String.class)
+                .startsWith("$fp-hs256-bcrypt$"));
+        assertNull(login("long-pwd", variant), "迁移后第 72 字节之后的内容也必须参与校验");
+        assertNotNull(login("long-pwd", pwd));
+    }
+
+    @Test
+    void outOfOrderEditsNeverLeaveDuplicatePorts() throws Exception {
+        long t1 = tunnel("t1");
+        long x = forward(1L, t1, 10001);
+        String token = adminToken();
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            // A：只改名字、保留 10001，节点对它的回复延迟 3 秒（模拟网络延迟）
+            CountDownLatch aAtNode = node.delayNext("UpdateService", 3000);
+            Future<JSONObject> a = pool.submit(() -> post("/api/v1/forward/update", token,
+                    editBody(x, t1, "renamed", 10001)));
+            assertTrue(aAtNode.await(10, TimeUnit.SECONDS));
+            // B：同一条转发改到 10002
+            Future<JSONObject> b = pool.submit(() -> post("/api/v1/forward/update", token,
+                    editBody(x, t1, "moved", 10002)));
+            Thread.sleep(800);
+            // C：新建一条转发，要 10001（若 B 已抢先保存，10001 会被当成空闲）
+            Map<String, Object> c = new HashMap<>();
+            c.put("name", "c");
+            c.put("tunnelId", t1);
+            c.put("remoteAddr", "1.1.1.1:80");
+            c.put("inPort", 10001);
+            post("/api/v1/forward/create", token, c);
+            a.get(30, TimeUnit.SECONDS);
+            b.get(30, TimeUnit.SECONDS);
+        } finally {
+            pool.shutdownNow();
+        }
+        List<Integer> ports = jdbc.queryForList("SELECT in_port FROM forward WHERE tunnel_id=?", Integer.class, t1);
+        assertEquals(new HashSet<>(ports).size(), ports.size(), "同一节点出现重复入口端口: " + ports);
+    }
+
+    private Map<String, Object> editBody(long id, long tunnelId, String name, int inPort) {
+        Map<String, Object> b = new HashMap<>();
+        b.put("id", id);
+        b.put("userId", 1);
+        b.put("name", name);
+        b.put("tunnelId", tunnelId);
+        b.put("remoteAddr", "1.1.1.1:80");
+        b.put("inPort", inPort);
+        return b;
+    }
+
+    @Test
+    void failedPauseKeepsForwardActiveUntilNodeConfirms() {
+        long t1 = tunnel("t1");
+        long u = user("pause-fail", "x", 1, 2 * GB);
+        long ut = userTunnel(u, t1, 100, 0);
+        long f = forward(u, t1, 10001);
+        node.failAll("PauseService", "pause failed on node");
+        uploadFlow(f + "_" + u + "_" + ut);
+        assertEquals(1, jdbc.queryForObject("SELECT status FROM forward WHERE id=?", Integer.class, f),
+                "节点没暂停成功，库里不该显示已暂停");
+        node.failAll("PauseService", "OK");
+        uploadFlow(f + "_" + u + "_" + ut);
+        assertEquals(0, jdbc.queryForObject("SELECT status FROM forward WHERE id=?", Integer.class, f));
+    }
+
+    // ---------------------------------------------------------------- 审查补测：日志与 WebSocket
+
+    @Test
+    void installCommandSecretNeverReachesLogs() {
+        jdbc.update("DELETE FROM vite_config WHERE name='ip'");
+        jdbc.update("INSERT INTO vite_config(id, name, value, time) SELECT COALESCE(MAX(id),0)+1, 'ip', 'panel.example.test:6365', 0 FROM vite_config");
+        Logger root = (Logger) LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        root.addAppender(appender);
+        try {
+            Map<String, Object> b = new HashMap<>();
+            b.put("id", nodeId);
+            JSONObject r = post("/api/v1/node/install", adminToken(), b);
+            assertEquals(0, r.getIntValue("code"), r.toJSONString());
+            assertTrue(r.getString("data").contains(NODE_SECRET), "接口本身应返回带密钥的命令");
+        } finally {
+            root.detachAppender(appender);
+        }
+        assertFalse(appender.list.isEmpty(), "没有捕获到请求日志");
+        for (ILoggingEvent e : appender.list) {
+            assertFalse(e.getFormattedMessage().contains(NODE_SECRET), "日志里出现了节点密钥: " + e.getFormattedMessage());
+        }
+    }
+
+    @Test
+    void adminWebSocketIsClosedOnceUserIsDisabled() throws Exception {
+        long u = user("ws-user", md5("Passw0rd!"), 100, 0);
+        String token = login("ws-user", "Passw0rd!");
+        BlockingQueue<String> received = new LinkedBlockingQueue<>();
+        CompletableFuture<CloseStatus> closed = new CompletableFuture<>();
+        WebSocketSession ws = new StandardWebSocketClient().doHandshake(new TextWebSocketHandler() {
+            @Override
+            protected void handleTextMessage(WebSocketSession s, TextMessage m) {
+                received.add(m.getPayload());
+            }
+
+            @Override
+            public void afterConnectionClosed(WebSocketSession s, CloseStatus status) {
+                closed.complete(status);
+            }
+        }, "ws://127.0.0.1:" + port + "/system-info?type=0&secret=" + token).get(10, TimeUnit.SECONDS);
+        try {
+            node.sendRaw("{\"probe\":1}");
+            assertNotNull(received.poll(5, TimeUnit.SECONDS), "有效 token 时应收到节点推送");
+            jdbc.update("UPDATE `user` SET status=0 WHERE id=?", u);
+            node.sendRaw("{\"probe\":2}");
+            closed.get(5, TimeUnit.SECONDS);
+        } finally {
+            if (ws.isOpen()) ws.close();
+        }
+    }
+}

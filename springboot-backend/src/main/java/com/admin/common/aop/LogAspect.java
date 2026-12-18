@@ -1,7 +1,10 @@
 package com.admin.common.aop;
 
+import java.util.regex.Pattern;
+
 
 import cn.hutool.core.util.ArrayUtil;
+import com.admin.common.lang.R;
 import com.admin.common.utils.JwtUtil;
 import com.alibaba.fastjson.JSON;
 import com.admin.common.utils.HttpContextUtils;
@@ -16,6 +19,7 @@ import org.springframework.stereotype.Component;
 import javax.servlet.http.HttpServletRequest;
 import java.lang.reflect.Method;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -70,11 +74,12 @@ public class LogAspect {
         String controllerMethod = className + "." + methodName;
         
 
-        // 获取请求参数
-        String requestParams = getRequestParams(joinPoint);
+        // 获取请求参数（脱敏：密码、token、节点密钥不写进日志）
+        String requestParams = maskSensitive(getRequestParams(joinPoint));
         
-        // 获取返回参数
-        String responseParams = returnValue != null ? JSON.toJSONString(returnValue) : "无返回值";
+        // 获取返回参数：只记录允许的字段（code、msg、data 的类型和大小），不记录响应正文。
+        // 响应里常有 token、节点密钥、拼进安装命令的密钥等，按字段名脱敏会漏，所以改成白名单。
+        String responseParams = summarizeResponse(returnValue);
         
         // 合并为一条完整的日志信息
         String logMessage = String.format(
@@ -125,8 +130,8 @@ public class LogAspect {
             
 
             
-            // 获取请求参数
-            String requestParams = getRequestParams(joinPoint);
+            // 获取请求参数（脱敏）
+            String requestParams = maskSensitive(getRequestParams(joinPoint));
             
             // 获取异常信息
             String exceptionMsg = ex != null ? ex.getMessage() : "未知异常";
@@ -143,6 +148,54 @@ public class LogAspect {
         }
     }
     
+    private static final Pattern SENSITIVE_JSON_FIELD = Pattern.compile(
+            "(\"(?:pwd|password|currentPassword|newPassword|confirmPassword|token|secret)\"\\s*:\\s*)\"(?:[^\"\\\\]|\\\\.)*\"",
+            Pattern.CASE_INSENSITIVE);
+
+    /**
+     * 返回值摘要：R 只输出 code、msg 和 data 的类型/大小，其他返回值只输出类型。
+     */
+    static String summarizeResponse(Object returnValue) {
+        if (returnValue == null) {
+            return "无返回值";
+        }
+        if (returnValue instanceof R) {
+            R r = (R) returnValue;
+            return "{code:" + r.getCode() + ", msg:" + maskSensitive(String.valueOf(r.getMsg()))
+                    + ", data:" + describeData(r.getData()) + "}";
+        }
+        return "<" + returnValue.getClass().getSimpleName() + ">";
+    }
+
+    private static String describeData(Object data) {
+        if (data == null) {
+            return "null";
+        }
+        if (data instanceof CharSequence) {
+            return "<String len=" + ((CharSequence) data).length() + ">";
+        }
+        if (data instanceof Collection) {
+            return "<" + data.getClass().getSimpleName() + " size=" + ((Collection<?>) data).size() + ">";
+        }
+        if (data instanceof Map) {
+            return "<" + data.getClass().getSimpleName() + " size=" + ((Map<?, ?>) data).size() + ">";
+        }
+        if (data instanceof Number || data instanceof Boolean) {
+            return String.valueOf(data);
+        }
+        return "<" + data.getClass().getSimpleName() + ">";
+    }
+
+    /**
+     * 把 JSON 文本里敏感字段的值替换为 ***
+     */
+    static String maskSensitive(String text) {
+        if (text == null || text.isEmpty()) {
+            return text;
+        }
+        return SENSITIVE_JSON_FIELD.matcher(text).replaceAll("$1\"***\"");
+    }
+
     /**
      * 获取请求参数
      */

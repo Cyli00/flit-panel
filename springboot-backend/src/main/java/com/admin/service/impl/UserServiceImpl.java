@@ -8,13 +8,14 @@ import com.admin.common.dto.*;
 import com.admin.common.lang.R;
 import com.admin.common.utils.GostUtil;
 import com.admin.common.utils.JwtUtil;
-import com.admin.common.utils.Md5Util;
+import com.admin.common.utils.PasswordUtil;
 import com.admin.entity.*;
 import com.admin.mapper.ForwardMapper;
 import com.admin.mapper.UserMapper;
 import com.admin.mapper.UserTunnelMapper;
 import com.admin.service.*;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
@@ -147,7 +148,13 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         }
 
         // 3. 生成令牌并返回用户信息
-        User user = validationResult.getUser();
+        User user = upgradeLegacyPasswordHash(validationResult.getUser(), loginDto.getPassword());
+        if (user == null) {
+            return R.err(ERROR_LOGIN_CREDENTIALS);
+        }
+        if (user.getStatus() == USER_STATUS_DISABLED) {
+            return R.err(ERROR_ACCOUNT_DISABLED);
+        }
         String token = JwtUtil.generateToken(user);
         
         // 4. 检查是否使用默认账号密码
@@ -314,8 +321,7 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
 
             // 3. 验证当前密码是否正确
             User user = currentUser.getUser();
-            String currentPasswordMd5 = Md5Util.md5(changePasswordDto.getCurrentPassword());
-            if (!user.getPwd().equals(currentPasswordMd5)) {
+            if (!PasswordUtil.matches(changePasswordDto.getCurrentPassword(), user.getPwd())) {
                 return R.err(ERROR_CURRENT_PASSWORD_WRONG);
             }
 
@@ -329,12 +335,14 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
 
             // 5. 更新用户名和密码
             User updateUser = new User();
-            updateUser.setId(user.getId());
             updateUser.setUser(changePasswordDto.getNewUsername());
-            updateUser.setPwd(Md5Util.md5(changePasswordDto.getNewPassword()));
+            updateUser.setPwd(PasswordUtil.hash(changePasswordDto.getNewPassword()));
             updateUser.setUpdatedTime(System.currentTimeMillis());
             
-            boolean result = this.updateById(updateUser);
+            // 以校验时的旧哈希为条件，防止并发改密/迁移被静默覆盖
+            boolean result = this.update(updateUser, new UpdateWrapper<User>()
+                    .eq("id", user.getId())
+                    .eq("pwd", user.getPwd()));
             return result ? R.ok("账号密码修改成功") : R.err(ERROR_UPDATE_FAILED);
             
         } catch (Exception e) {
@@ -376,7 +384,7 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
             return LoginValidationResult.error(ERROR_LOGIN_CREDENTIALS);
         }
         
-        if (!user.getPwd().equals(Md5Util.md5(loginDto.getPassword()))) {
+        if (!PasswordUtil.matches(loginDto.getPassword(), user.getPwd())) {
             return LoginValidationResult.error(ERROR_LOGIN_CREDENTIALS);
         }
         
@@ -385,6 +393,35 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         }
         
         return LoginValidationResult.success(user);
+    }
+
+    /**
+     * 旧格式的密码在登录成功后改写为当前格式（只有这时拿得到明文）。
+     * <p>
+     * 用"pwd 仍等于刚才校验过的旧值"作为更新条件，避免覆盖并发写入的新密码
+     * （例如管理员刚重置的密码，或另一次并发登录已经完成的迁移）。条件未命中时重新读取，
+     * 用最新的哈希再校验一次明文。返回值就是数据库里实际保存的用户，token 必须按它签发；
+     * 返回 null 表示明文已不再匹配（密码被改了）。
+     */
+    private User upgradeLegacyPasswordHash(User user, String rawPassword) {
+        if (!PasswordUtil.needsUpgrade(user.getPwd())) {
+            return user;
+        }
+        String oldHash = user.getPwd();
+        String newHash = PasswordUtil.hash(rawPassword);
+        boolean updated = this.update(new UpdateWrapper<User>()
+                .set("pwd", newHash)
+                .eq("id", user.getId())
+                .eq("pwd", oldHash));
+        if (updated) {
+            user.setPwd(newHash);
+            return user;
+        }
+        User latest = this.getById(user.getId());
+        if (latest == null || !PasswordUtil.matches(rawPassword, latest.getPwd())) {
+            return null;
+        }
+        return latest;
     }
 
     /**
@@ -431,7 +468,7 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         BeanUtils.copyProperties(userDto, user);
         
         // 设置加密密码
-        user.setPwd(Md5Util.md5(userDto.getPwd()));
+        user.setPwd(PasswordUtil.hash(userDto.getPwd()));
         
         // 设置默认属性
         user.setStatus(userDto.getStatus() != null ? userDto.getStatus() : USER_STATUS_ACTIVE);
@@ -469,7 +506,7 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         
         // 处理密码更新
         if (StrUtil.isNotBlank(userUpdateDto.getPwd())) {
-            user.setPwd(Md5Util.md5(userUpdateDto.getPwd()));
+            user.setPwd(PasswordUtil.hash(userUpdateDto.getPwd()));
         } else {
             user.setPwd(null); // 不更新密码字段
         }

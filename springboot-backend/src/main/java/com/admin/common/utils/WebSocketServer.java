@@ -31,6 +31,21 @@ public class WebSocketServer extends TextWebSocketHandler {
     @Resource
     NodeService nodeService;
 
+    private static volatile TokenAuthChecker tokenAuthChecker;
+
+    /** 管理端连接复查 token 的最小间隔：停用用户或改密后，最迟这么久连接会被断开 */
+    private static volatile long adminTokenRecheckMs = 30_000L;
+
+    @org.springframework.beans.factory.annotation.Value("${ws-token-recheck-ms:30000}")
+    public void setAdminTokenRecheckMs(long ms) {
+        WebSocketServer.adminTokenRecheckMs = ms;
+    }
+
+    @Resource
+    public void setTokenAuthChecker(TokenAuthChecker checker) {
+        WebSocketServer.tokenAuthChecker = checker;
+    }
+
     // 存储所有活跃的 WebSocket 连接（
     private static final CopyOnWriteArraySet<WebSocketSession> activeSessions = new CopyOnWriteArraySet<>();
     
@@ -129,7 +144,7 @@ public class WebSocketServer extends TextWebSocketHandler {
                     // 异步处理广播消息，避免阻塞当前线程
                     for (WebSocketSession targetSession : activeSessions) {
                         if (targetSession != null && targetSession.isOpen() && !targetSession.equals(session)) {
-                            sendToUser(targetSession, broadcastMessage, null);
+                            sendToAdmin(targetSession, broadcastMessage);
                         }
                     }
                 }
@@ -429,8 +444,46 @@ public class WebSocketServer extends TextWebSocketHandler {
     // 广播消息
     public static void broadcastMessage(String message) {
         for (WebSocketSession session : activeSessions) {
-            sendToUser(session, message);
+            sendToAdmin(session, message);
         }
+    }
+
+    /**
+     * 发给管理端连接前复查 token：握手时有效不代表现在仍有效（用户被停用、改了密码、token 过期）。
+     * 复查结果缓存 ws-token-recheck-ms（默认 30 秒），失效则断开连接。
+     */
+    static void sendToAdmin(WebSocketSession session, String message) {
+        if (session == null) {
+            return;
+        }
+        if (!isAdminSessionAuthorized(session)) {
+            log.info("管理端 WebSocket 连接的 token 已失效，断开 [sessionId={}]", session.getId());
+            try {
+                session.close(CloseStatus.POLICY_VIOLATION.withReason("token invalid"));
+            } catch (Exception ignored) {
+                // 关闭失败也照样清理
+            }
+            cleanupSession(session);
+            return;
+        }
+        sendToUser(session, message);
+    }
+
+    private static boolean isAdminSessionAuthorized(WebSocketSession session) {
+        Object token = session.getAttributes().get("authToken");
+        if (!(token instanceof String) || tokenAuthChecker == null) {
+            return false;
+        }
+        long now = System.currentTimeMillis();
+        Object checkedAt = session.getAttributes().get("authCheckedAt");
+        if (checkedAt instanceof Long && now - (Long) checkedAt < adminTokenRecheckMs) {
+            return true;
+        }
+        boolean active = tokenAuthChecker.isActive((String) token);
+        if (active) {
+            session.getAttributes().put("authCheckedAt", now);
+        }
+        return active;
     }
 
 

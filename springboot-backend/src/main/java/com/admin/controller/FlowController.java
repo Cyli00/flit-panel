@@ -7,6 +7,8 @@ import com.admin.common.lang.R;
 import com.admin.common.task.CheckGostConfigAsync;
 import com.admin.common.utils.AESCrypto;
 import com.admin.common.utils.GostUtil;
+import com.admin.common.dto.GostDto;
+import com.admin.common.utils.ForwardLocks;
 import com.admin.entity.*;
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONObject;
@@ -300,17 +302,56 @@ public class FlowController extends BaseController {
     }
 
     public void pauseService(List<Forward> forwardList, String name) {
-        for (Forward forward : forwardList) {
-            Tunnel tunnel = tunnelService.getById(forward.getTunnelId());
-            if (tunnel != null){
-                GostUtil.PauseService(tunnel.getInNodeId(), name);
-                if (tunnel.getType() == 2){
-                    GostUtil.PauseRemoteService(tunnel.getOutNodeId(), name);
+        for (Forward listed : forwardList) {
+            synchronized (ForwardLocks.of(listed.getId())) {
+                // 拿锁后重新读取，避免用列表里的旧数据覆盖并发编辑的结果
+                Forward forward = forwardService.getById(listed.getId());
+                if (forward == null) {
+                    continue;
                 }
+                Tunnel tunnel = tunnelService.getById(forward.getTunnelId());
+                if (tunnel != null) {
+                    // 每条转发在节点上的服务名都不同（转发ID_用户ID_用户隧道ID），
+                    // 必须按这条转发自己的信息拼接，不能复用触发告警的那一条的 name
+                    String serviceName = buildServiceNameForForward(forward);
+                    GostDto inResult = GostUtil.PauseService(tunnel.getInNodeId(), serviceName);
+                    GostDto outResult = null;
+                    if (tunnel.getType() == 2) {
+                        outResult = GostUtil.PauseRemoteService(tunnel.getOutNodeId(), serviceName);
+                    }
+                    // 节点离线或执行失败时不改状态：库里仍是运行中，节点下次上报流量时会再次触发暂停
+                    if (!isPauseApplied(inResult) || (outResult != null && !isPauseApplied(outResult))) {
+                        log.warn("超限暂停转发 {} 失败：入口[{}] 出口[{}]，保持原状态等待下次重试", forward.getId(),
+                                inResult == null ? null : inResult.getMsg(),
+                                outResult == null ? "-" : outResult.getMsg());
+                        continue;
+                    }
+                }
+                forwardService.update(new UpdateWrapper<Forward>().set("status", 0).eq("id", forward.getId()));
             }
-            forward.setStatus(0);
-            forwardService.updateById(forward);
         }
+    }
+
+    /**
+     * 节点返回 OK，或服务本来就不存在（节点上没有就谈不上还在转发）都算暂停生效
+     */
+    private boolean isPauseApplied(GostDto result) {
+        if (result == null || result.getMsg() == null) {
+            return false;
+        }
+        return "OK".equals(result.getMsg()) || result.getMsg().contains("not found");
+    }
+
+    /**
+     * 与 ForwardServiceImpl.buildServiceName 保持一致：没有用户隧道记录（管理员转发）时用户隧道ID为 0
+     */
+    private String buildServiceNameForForward(Forward forward) {
+        UserTunnel userTunnel = userTunnelService.getOne(new QueryWrapper<UserTunnel>()
+                .eq("user_id", forward.getUserId())
+                .eq("tunnel_id", forward.getTunnelId())
+                .last("LIMIT 1"));
+        String userTunnelId = userTunnel != null ? String.valueOf(userTunnel.getId()) : DEFAULT_USER_TUNNEL_ID;
+        return buildServiceName(String.valueOf(forward.getId()), String.valueOf(forward.getUserId()), userTunnelId);
     }
 
     private FlowDto filterFlowData(FlowDto flowDto, Forward forward, int flowType) {

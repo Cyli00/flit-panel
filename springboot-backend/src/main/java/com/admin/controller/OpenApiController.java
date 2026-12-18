@@ -5,7 +5,7 @@ import com.admin.common.aop.LogAnnotation;
 import com.admin.common.lang.R;
 import javax.servlet.http.HttpServletResponse;
 
-import com.admin.common.utils.Md5Util;
+import com.admin.common.utils.PasswordUtil;
 import com.admin.entity.User;
 import com.admin.entity.UserTunnel;
 import com.alibaba.fastjson.JSONObject;
@@ -44,8 +44,7 @@ public class OpenApiController extends BaseController {
             return R.err("鉴权失败");
         }
 
-        String pwdMd5 = Md5Util.md5(pwd);
-        if (!Objects.equals(pwdMd5, userInfo.getPwd())) {
+        if (!PasswordUtil.matches(pwd, userInfo.getPwd())) {
             return R.err("鉴权失败");
         }
 
