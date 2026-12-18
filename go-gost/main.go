@@ -150,7 +150,7 @@ func main() {
 		log.Fatal(err)
 	}
 	defer client.Close()
-	service.SetManagement(client)
+	agent.SetManagement(client)
 	service.SetProtocolBlock(client.Protocols())
 	logger.SetDefault(xlogger.NewLogger())
 	if err := svc.Run(&program{client: client}); err != nil {

@@ -16,6 +16,8 @@ import com.admin.mapper.TunnelMapper;
 import com.admin.mapper.UserTunnelMapper;
 import com.admin.service.ForwardService;
 import com.admin.service.NodeService;
+import com.admin.service.RelayUpgrade;
+import com.admin.agent.AgentPeers;
 import com.admin.service.TunnelService;
 import com.admin.service.UserTunnelService;
 import com.alibaba.fastjson.JSONObject;
@@ -163,6 +165,10 @@ public class TunnelServiceImpl extends ServiceImpl<TunnelMapper, Tunnel> impleme
      */
     @Override
     public R updateTunnel(TunnelUpdateDto tunnelUpdateDto) {
+        return RelayUpgrade.whileStable(() -> updateTunnelStable(tunnelUpdateDto));
+    }
+
+    private R updateTunnelStable(TunnelUpdateDto tunnelUpdateDto) {
         // 1. 验证隧道是否存在
         Tunnel existingTunnel = this.getById(tunnelUpdateDto.getId());
         if (existingTunnel == null) {
@@ -173,6 +179,15 @@ public class TunnelServiceImpl extends ServiceImpl<TunnelMapper, Tunnel> impleme
         R nameValidationResult = validateTunnelNameUniquenessForUpdate(tunnelUpdateDto.getName(), tunnelUpdateDto.getId());
         if (nameValidationResult.getCode() != 0) {
             return nameValidationResult;
+        }
+        if (existingTunnel.getType() == TUNNEL_TYPE_TUNNEL_FORWARD) {
+            String target = tunnelUpdateDto.getProtocol();
+            if (!RelayUpgrade.supported(target)) {
+                return R.err("无效的隧道协议");
+            }
+            if (AgentPeers.PROTOCOL.equals(existingTunnel.getProtocol()) != AgentPeers.PROTOCOL.equals(target)) {
+                return R.err("请使用单独的双向验证切换，已启用的隧道不支持直接降级");
+            }
         }
         int up = 0;
         if (!Objects.equals(existingTunnel.getTcpListenAddr(), tunnelUpdateDto.getTcpListenAddr()) ||
@@ -194,7 +209,6 @@ public class TunnelServiceImpl extends ServiceImpl<TunnelMapper, Tunnel> impleme
         this.updateById(existingTunnel);
         int err = 0;
         if (up != 0){
-            System.out.println("123123");
             List<Forward> tunnel = forwardService.list(new QueryWrapper<Forward>().eq("tunnel_id", tunnelUpdateDto.getId()));
             if (!tunnel.isEmpty()) {
                 for (Forward forward : tunnel) {
@@ -230,6 +244,10 @@ public class TunnelServiceImpl extends ServiceImpl<TunnelMapper, Tunnel> impleme
      */
     @Override
     public R deleteTunnel(Long id) {
+        return RelayUpgrade.whileStable(() -> deleteTunnelStable(id));
+    }
+
+    private R deleteTunnelStable(Long id) {
         // 1. 验证隧道是否存在
         if (!isTunnelExists(id)) {
             return R.err(ERROR_TUNNEL_NOT_FOUND);
@@ -373,8 +391,7 @@ public class TunnelServiceImpl extends ServiceImpl<TunnelMapper, Tunnel> impleme
         
         // 设置协议类型（仅隧道转发需要）
         if (tunnelDto.getType() == TUNNEL_TYPE_TUNNEL_FORWARD) {
-            // 隧道转发时，设置协议类型，默认为tls
-            String protocol = StrUtil.isNotBlank(tunnelDto.getProtocol()) ? tunnelDto.getProtocol() : "tls";
+            String protocol = StrUtil.isNotBlank(tunnelDto.getProtocol()) ? tunnelDto.getProtocol() : AgentPeers.PROTOCOL;
             tunnel.setProtocol(protocol);
         } else {
             // 端口转发时，协议类型为null
@@ -439,11 +456,10 @@ public class TunnelServiceImpl extends ServiceImpl<TunnelMapper, Tunnel> impleme
         }
         
         // 验证协议类型
-        String protocol = tunnelDto.getProtocol();
-        if (StrUtil.isBlank(protocol)) {
-            return R.err("协议类型必选");
+        if (!RelayUpgrade.supported(tunnel.getProtocol())) {
+            return R.err("无效的隧道协议");
         }
-        
+
         // 验证出口节点是否存在
         Node outNode = nodeService.getById(tunnelDto.getOutNodeId());
         if (outNode == null) {
@@ -453,6 +469,10 @@ public class TunnelServiceImpl extends ServiceImpl<TunnelMapper, Tunnel> impleme
         // 验证出口节点是否在线
         if (outNode.getStatus() != NODE_STATUS_ONLINE) {
             return R.err(ERROR_OUT_NODE_OFFLINE);
+        }
+        if (AgentPeers.PROTOCOL.equals(tunnel.getProtocol())
+                && (!RelayUpgrade.ready(outNode) || !RelayUpgrade.ready(nodeService.getById(tunnel.getInNodeId())))) {
+            return R.err("双向验证需要两端节点都已安全接入并在线");
         }
         // 设置出口参数
         tunnel.setOutNodeId(tunnelDto.getOutNodeId());

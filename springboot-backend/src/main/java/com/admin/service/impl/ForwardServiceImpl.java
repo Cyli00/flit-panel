@@ -77,6 +77,10 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
 
     @Override
     public R createForward(ForwardDto forwardDto) {
+        return RelayUpgrade.whileStable(() -> createForwardStable(forwardDto));
+    }
+
+    private R createForwardStable(ForwardDto forwardDto) {
         // 1. 获取当前用户信息
         UserInfo currentUser = getCurrentUserInfo();
 
@@ -145,6 +149,10 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
 
     @Override
     public R updateForward(ForwardUpdateDto forwardUpdateDto) {
+        return RelayUpgrade.whileStable(() -> updateForwardStable(forwardUpdateDto));
+    }
+
+    private R updateForwardStable(ForwardUpdateDto forwardUpdateDto) {
         synchronized (ForwardLocks.of(forwardUpdateDto.getId())) {
             return updateForwardLocked(forwardUpdateDto);
         }
@@ -275,6 +283,10 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
 
     @Override
     public R deleteForward(Long id) {
+        return RelayUpgrade.whileStable(() -> deleteForwardStable(id));
+    }
+
+    private R deleteForwardStable(Long id) {
         synchronized (ForwardLocks.of(id)) {
             return deleteForwardLocked(id);
         }
@@ -331,16 +343,28 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
 
     @Override
     public R pauseForward(Long id) {
+        return RelayUpgrade.whileStable(() -> pauseForwardStable(id));
+    }
+
+    private R pauseForwardStable(Long id) {
         return changeForwardStatus(id, FORWARD_STATUS_PAUSED, "暂停", "PauseService");
     }
 
     @Override
     public R resumeForward(Long id) {
+        return RelayUpgrade.whileStable(() -> resumeForwardStable(id));
+    }
+
+    private R resumeForwardStable(Long id) {
         return changeForwardStatus(id, FORWARD_STATUS_ACTIVE, "恢复", "ResumeService");
     }
 
     @Override
     public R forceDeleteForward(Long id) {
+        return RelayUpgrade.whileStable(() -> forceDeleteForwardStable(id));
+    }
+
+    private R forceDeleteForwardStable(Long id) {
         synchronized (ForwardLocks.of(id)) {
             return forceDeleteForwardLocked(id);
         }

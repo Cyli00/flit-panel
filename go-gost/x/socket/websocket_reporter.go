@@ -213,6 +213,9 @@ func (w *WebSocketReporter) routeCommand(cmd CommandMessage) CommandResponse {
 	response.RequestId = cmd.RequestId
 
 	switch cmd.Type {
+	case "SwitchRelay":
+		err = switchRelay(cmd.Data)
+		response.Type = "SwitchRelayResponse"
 	// Service 相关命令
 	case "AddService":
 		err = w.handleAddService(cmd.Data)
@@ -269,7 +272,7 @@ func (w *WebSocketReporter) routeCommand(cmd CommandMessage) CommandResponse {
 		response.Type = "UnknownCommandResponse"
 	}
 
-	if err == nil && cmd.Type != "TcpPing" && cmd.Type != "SetProtocol" {
+	if err == nil && cmd.Type != "TcpPing" && cmd.Type != "SetProtocol" && cmd.Type != "SwitchRelay" {
 		err = saveConfig()
 	}
 	response.Success = err == nil

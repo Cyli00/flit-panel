@@ -18,6 +18,7 @@ import (
 	"github.com/go-gost/core/selector"
 	"github.com/go-gost/core/service"
 	xadmission "github.com/go-gost/x/admission"
+	"github.com/go-gost/x/agent"
 	xauth "github.com/go-gost/x/auth"
 	xbypass "github.com/go-gost/x/bypass"
 	xchain "github.com/go-gost/x/chain"
@@ -80,6 +81,14 @@ func ParseService(cfg *config.ServiceConfig) (service.Service, error) {
 		tls_util.SetTLSOptions(tlsConfig, tlsCfg.Options)
 	}
 
+	transportType := cfg.Listener.Type
+	if transportType == agent.RelayProtocol {
+		tlsConfig, err = agent.RelayTLS(cfg.Name, true)
+		if err != nil {
+			return nil, err
+		}
+		transportType = "tls"
+	}
 	authers := auth_parser.List(cfg.Listener.Auther, cfg.Listener.Authers...)
 	if len(authers) == 0 {
 		if auther := auth_parser.ParseAutherFromAuth(cfg.Listener.Auth); auther != nil {
@@ -232,7 +241,7 @@ func ParseService(cfg *config.ServiceConfig) (service.Service, error) {
 	}
 
 	var ln listener.Listener
-	if rf := registry.ListenerRegistry().Get(cfg.Listener.Type); rf != nil {
+	if rf := registry.ListenerRegistry().Get(transportType); rf != nil {
 		ln = rf(listenOpts...)
 	} else {
 		return nil, fmt.Errorf("unknown listener: %s", cfg.Listener.Type)

@@ -113,11 +113,12 @@ public final class AgentAuthority {
         builder.addExtension(Extension.basicConstraints, true, ca ? new BasicConstraints(0) : new BasicConstraints(false));
         builder.addExtension(Extension.keyUsage, true, new KeyUsage(ca ? KeyUsage.keyCertSign | KeyUsage.cRLSign : KeyUsage.digitalSignature));
         if (!ca) {
-            builder.addExtension(Extension.extendedKeyUsage, false, new ExtendedKeyUsage(usage));
-        }
-        if (KeyPurposeId.id_kp_serverAuth.equals(usage)) {
+            boolean node = KeyPurposeId.id_kp_clientAuth.equals(usage);
+            var purposes = node ? new ExtendedKeyUsage(new KeyPurposeId[]{usage, KeyPurposeId.id_kp_serverAuth})
+                    : new ExtendedKeyUsage(usage);
+            builder.addExtension(Extension.extendedKeyUsage, false, purposes);
             builder.addExtension(Extension.subjectAlternativeName, false,
-                    new GeneralNames(new GeneralName(GeneralName.dNSName, SERVICE_NAME)));
+                    new GeneralNames(new GeneralName(GeneralName.dNSName, node ? "relay.flit.internal" : SERVICE_NAME)));
         }
         var cert = new JcaX509CertificateConverter().getCertificate(
                 builder.build(new JcaContentSignerBuilder("SHA256withECDSA").build(signer)));

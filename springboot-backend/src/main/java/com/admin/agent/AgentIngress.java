@@ -18,7 +18,7 @@ import java.util.Set;
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE + 10)
 public final class AgentIngress extends OncePerRequestFilter {
-    private static final Set<String> REPORTS = Set.of("/flow/upload", "/flow/config");
+    private static final Set<String> REPORTS = Set.of("/flow/upload", "/flow/config", AgentPeers.PATH);
     private final AgentPorts ports;
     private final ObjectProvider<AgentEnrollment> enrollment;
 
@@ -80,12 +80,12 @@ public final class AgentIngress extends OncePerRequestFilter {
         } else {
             identity = registry.legacy(request.getParameter("secret"), ports.cutoff());
         }
-        if (identity == null || (!socket && !report)) {
+        if (identity == null || (!socket && !report) || (AgentPeers.PATH.equals(path) && !secure)) {
             response.setStatus(403);
             return;
         }
         if (report && (request.getContentLengthLong() < 1 || request.getContentLengthLong() >
-                ("/flow/upload".equals(path) ? 4096 : 8L * 1024 * 1024))) {
+                ("/flow/config".equals(path) ? 8L * 1024 * 1024 : 4096))) {
             response.setStatus(413);
             return;
         }
