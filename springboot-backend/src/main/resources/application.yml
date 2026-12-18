@@ -8,7 +8,6 @@ spring:
       max-lifetime: 500000
       connection-timeout: 30000
       idle-timeout: 600000
-      max-pool-size: 20
       minimum-idle: 5
       pool-name: HikariCP
       auto-commit: true
@@ -24,14 +23,13 @@ server:
   port: 6365
   tomcat:
     uri-encoding: UTF-8
-    max-thread: 800
     max-connections: 2000
   shutdown: graceful
   error:
     whitelabel:
       enabled: false
-    include-message: always
-    include-binding-errors: always
+    include-message: never
+    include-binding-errors: never
 
 mybatis-plus:
   mapper-locations: classpath*:/mapper/**Mapper.xml
