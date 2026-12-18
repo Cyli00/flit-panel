@@ -99,6 +99,13 @@ final class LiveAgent implements AutoCloseable {
         }
     }
 
+    static void assertPortClosed(int port) throws IOException {
+        try (Socket client = new Socket()) {
+            org.junit.jupiter.api.Assertions.assertThrows(java.net.ConnectException.class,
+                    () -> client.connect(new InetSocketAddress("127.0.0.1", port), 1500));
+        }
+    }
+
     static void tcpRoundTrip(int port, ServerSocket target) throws IOException {
         target.setSoTimeout(5000);
         byte[] data = "flit-mixed".getBytes(StandardCharsets.US_ASCII);
