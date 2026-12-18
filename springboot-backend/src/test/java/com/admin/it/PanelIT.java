@@ -690,6 +690,16 @@ class PanelIT {
         return command.split("printf '%s' '")[1].split("'")[0];
     }
 
+    private void offline(long id) throws InterruptedException {
+        for (int i = 0; i < 80; i++) {
+            if (jdbc.queryForObject("SELECT status FROM node WHERE id=?", Integer.class, id) == 0) {
+                return;
+            }
+            Thread.sleep(100);
+        }
+        fail("面板未确认旧节点进程下线");
+    }
+
     private void online(long id, LiveAgent process, String version) throws Exception {
         for (int i = 0; i < 80; i++) {
             process.assertRunning();
@@ -786,6 +796,8 @@ class PanelIT {
             LiveAgent.udpRoundTrip(18000, udp);
             entry.close();
             exit.close();
+            offline(in);
+            offline(out);
             exit.start(false);
             entry.start(false);
             online(in, entry, "1.3.0");
@@ -805,6 +817,7 @@ class PanelIT {
             first.check(false);
             second.check(true);
             second.close();
+            offline(secondId);
             second.start(false);
             online(secondId, second, "1.3.0");
             LiveAgent.rejectedRoundTrip(18000, echo);
