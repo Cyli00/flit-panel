@@ -17,32 +17,35 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.boot.test.web.server.LocalServerPort;
-import org.springframework.http.HttpEntity;
-import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.jdbc.support.KeyHolder;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.client.EntityExchangeResult;
+import org.springframework.test.web.servlet.client.RestTestClient;
 import org.slf4j.LoggerFactory;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.WebSocketHttpHeaders;
-import java.net.URI;
 import org.springframework.web.socket.client.standard.StandardWebSocketClient;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
 
 import javax.sql.DataSource;
-import java.sql.Connection;
-
 import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.Statement;
+import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.stream.Collectors;
@@ -107,8 +110,8 @@ class PanelIT {
 
     @LocalServerPort
     int port;
-    @Autowired
-    TestRestTemplate rest;
+    private HttpClient client;
+    private RestTestClient rest;
     @Autowired
     JdbcTemplate jdbc;
     @Autowired
@@ -134,6 +137,10 @@ class PanelIT {
         long now = System.currentTimeMillis();
         nodeId = insert("INSERT INTO node(name, secret, ip, server_ip, port_sta, port_end, created_time, status) VALUES (?,?,?,?,?,?,?,1)",
                 "it-node", NODE_SECRET, "127.0.0.1", "127.0.0.1", 10000, 10100, now);
+        client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).version(HttpClient.Version.HTTP_1_1).build();
+        var factory = new JdkClientHttpRequestFactory(client);
+        factory.setReadTimeout(Duration.ofSeconds(30));
+        rest = RestTestClient.bindToServer(factory).baseUrl("http://127.0.0.1:" + port).build();
         node = new FakeGostNode(NODE_SECRET);
         node.connect(LEGACY_PORT);
         node.clear();
@@ -141,7 +148,11 @@ class PanelIT {
 
     @AfterEach
     void tearDown() throws Exception {
-        if (node != null) node.close();
+        try {
+            if (node != null) node.close();
+        } finally {
+            if (client != null) client.close();
+        }
     }
 
     // ---------------------------------------------------------------- helpers
@@ -185,11 +196,10 @@ class PanelIT {
     }
 
     private JSONObject post(String path, String token, Object body) {
-        HttpHeaders h = new HttpHeaders();
-        h.setContentType(MediaType.APPLICATION_JSON);
-        if (token != null) h.set("Authorization", token);
-        String json = body instanceof String ? (String) body : JSON.toJSONString(body);
-        String resp = rest.postForObject("/" + path.replaceFirst("^/", ""), new HttpEntity<>(json, h), String.class);
+        var request = rest.post().uri("/" + path.replaceFirst("^/", "")).contentType(MediaType.APPLICATION_JSON);
+        if (token != null) request.header("Authorization", token);
+        String json = body instanceof String text ? text : JSON.toJSONString(body);
+        String resp = request.body(json).exchange().returnResult(String.class).getResponseBody();
         return JSON.parseObject(resp);
     }
 
@@ -219,20 +229,7 @@ class PanelIT {
     }
 
     private void uploadFlow(String serviceName) {
-        JSONObject body = new JSONObject();
-        body.put("n", serviceName);
-        body.put("u", 10);
-        body.put("d", 10);
-        String encrypted = new com.admin.common.utils.AESCrypto(NODE_SECRET).encrypt(body.toJSONString());
-        String resp = rest.postForObject("http://127.0.0.1:" + LEGACY_PORT + "/flow/upload?secret=" + NODE_SECRET,
-                new HttpEntity<>(JSON.toJSONString(Map.of("encrypted", true, "data", encrypted)), jsonHeaders()), String.class);
-        assertEquals("ok", resp);
-    }
-
-    private HttpHeaders jsonHeaders() {
-        HttpHeaders h = new HttpHeaders();
-        h.setContentType(MediaType.APPLICATION_JSON);
-        return h;
+        assertEquals("ok", flowReport(Map.of("n", serviceName, "u", 10, "d", 10)).getResponseBody());
     }
 
     // ---------------------------------------------------------------- P0: 超限暂停
@@ -356,11 +353,9 @@ class PanelIT {
         assertNotNull(login("changer", "N3w-passw0rd"));
     }
 
-    private org.springframework.http.ResponseEntity<String> subscribe(String token, String suffix) {
-        HttpHeaders headers = new HttpHeaders();
-        headers.setBearerAuth(token);
-        return rest.exchange("/api/v1/open_api/sub_store" + suffix, org.springframework.http.HttpMethod.GET,
-                new HttpEntity<>(headers), String.class);
+    private EntityExchangeResult<String> subscribe(String token, String suffix) {
+        return rest.get().uri("/api/v1/open_api/sub_store" + suffix).headers(h -> h.setBearerAuth(token))
+                .exchange().returnResult(String.class);
     }
 
     @Test
@@ -380,34 +375,33 @@ class PanelIT {
         assertTrue(status.getJSONObject("data").getBooleanValue("active"));
         assertFalse(status.toJSONString().contains(key));
         assertEquals(401, post("/api/v1/user/package", key, "{}").getIntValue("code"));
-        assertEquals(401, subscribe(jwt, "").getStatusCode().value());
-        assertEquals(401, subscribe(key, "?pwd=ignored").getStatusCode().value());
+        assertEquals(401, subscribe(jwt, "").getStatus().value());
+        assertEquals(401, subscribe(key, "?pwd=ignored").getStatus().value());
         var usage = subscribe(key, "");
-        assertEquals(200, usage.getStatusCode().value());
-        assertTrue(usage.getBody().startsWith("upload=5; download=0; total=107374182400;"));
-        assertEquals(usage.getBody(), usage.getHeaders().getFirst("subscription-userinfo"));
-        assertEquals("no-store", usage.getHeaders().getCacheControl());
-        assertTrue(subscribe(key, "?tunnel=" + mine).getBody().startsWith("upload=7;"));
-        assertEquals(404, subscribe(key, "?tunnel=" + theirs).getStatusCode().value());
+        assertEquals(200, usage.getStatus().value());
+        assertTrue(usage.getResponseBody().startsWith("upload=5; download=0; total=107374182400;"));
+        assertEquals(usage.getResponseBody(), usage.getResponseHeaders().getFirst("subscription-userinfo"));
+        assertEquals("no-store", usage.getResponseHeaders().getCacheControl());
+        assertTrue(subscribe(key, "?tunnel=" + mine).getResponseBody().startsWith("upload=7;"));
+        assertEquals(404, subscribe(key, "?tunnel=" + theirs).getStatus().value());
         assertEquals(0, post(path, jwt, Map.of("action", "revoke", "revision", 1)).getIntValue("code"));
-        assertEquals(401, subscribe(key, "").getStatusCode().value());
-        assertEquals(401, rest.getForEntity("/api/v1/open_api/sub_store?user=subscriber&pwd=Passw0rd!",
-                String.class).getStatusCode().value());
+        assertEquals(401, subscribe(key, "").getStatus().value());
+        rest.get().uri("/api/v1/open_api/sub_store?user=subscriber&pwd=Passw0rd!").exchange().expectStatus().isEqualTo(401);
         String next = post(path, jwt, Map.of("action", "issue", "revision", 2)).getJSONObject("data").getString("token");
         assertNotEquals(key, next);
         assertEquals(409, post(path, jwt, Map.of("action", "revoke", "revision", 1)).getIntValue("code"));
-        assertEquals(200, subscribe(next, "").getStatusCode().value());
+        assertEquals(200, subscribe(next, "").getStatus().value());
         jdbc.update("UPDATE user SET pwd=? WHERE id=?", md5("new-password"), owner);
-        assertEquals(401, subscribe(next, "").getStatusCode().value());
+        assertEquals(401, subscribe(next, "").getStatus().value());
     }
 
     @Test
     void subStoreAcceptsBcryptPassword() throws Exception {
         user("sub", md5("Passw0rd!"), 100, 0);
         assertNotNull(login("sub", "Passw0rd!")); // 触发升级
-        String r = rest.getForObject("/api/v1/open_api/sub_store?user=sub&pwd=Passw0rd!", String.class);
+        String r = rest.get().uri("/api/v1/open_api/sub_store?user=sub&pwd=Passw0rd!").exchange().returnResult(String.class).getResponseBody();
         assertTrue(r.contains("upload="), r);
-        String bad = rest.getForObject("/api/v1/open_api/sub_store?user=sub&pwd=nope", String.class);
+        String bad = rest.get().uri("/api/v1/open_api/sub_store?user=sub&pwd=nope").exchange().returnResult(String.class).getResponseBody();
         assertFalse(bad.contains("upload="), bad);
     }
 
@@ -615,10 +609,12 @@ class PanelIT {
         return b;
     }
 
-    private org.springframework.http.ResponseEntity<String> flowReport(Map<String,Object> body) {
+    private EntityExchangeResult<String> flowReport(Map<String,Object> body) {
         String encrypted = new com.admin.common.utils.AESCrypto(NODE_SECRET).encrypt(JSON.toJSONString(body));
-        return rest.postForEntity("http://127.0.0.1:" + LEGACY_PORT + "/flow/upload?secret=" + NODE_SECRET,
-                new HttpEntity<>(JSON.toJSONString(Map.of("encrypted", true, "data", encrypted)), jsonHeaders()), String.class);
+        return rest.post().uri("http://127.0.0.1:" + LEGACY_PORT + "/flow/upload?secret=" + NODE_SECRET)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(JSON.toJSONString(Map.of("encrypted", true, "data", encrypted)))
+                .exchange().returnResult(String.class);
     }
 
     @Test
@@ -633,23 +629,23 @@ class PanelIT {
         Map<String,Object> report = Map.of("n", name+"_tcp", "u", 11, "d", 5, "batch", first);
         var tasks = Executors.newFixedThreadPool(4);
         try {
-            var repeats = tasks.invokeAll(Collections.nCopies(8, (Callable<String>) () -> flowReport(report).getBody()), 15, TimeUnit.SECONDS);
+            var repeats = tasks.invokeAll(Collections.nCopies(8, (Callable<String>) () -> flowReport(report).getResponseBody()), 15, TimeUnit.SECONDS);
             for (var result : repeats) {
                 assertEquals("ok", result.get());
             }
         } finally {
             tasks.shutdownNow();
         }
-        assertEquals(409, flowReport(Map.of("n",name+"_tcp","u",11,"d",4,"batch",first)).getStatusCode().value());
-        assertEquals("sync:"+first, flowReport(Map.of("n",name+"_tcp","u",3,"d",2,"batch",second)).getBody());
-        assertEquals("ok", flowReport(Map.of("n",name+"_tcp","u",3,"d",2,"batch",second,"after",first)).getBody());
-        assertEquals("sync:"+second, flowReport(report).getBody());
-        assertEquals("ok", flowReport(Map.of("n",name+"_udp","u",1,"d",6,"batch",first)).getBody());
-        assertEquals(400, flowReport(Map.of("n",name+"_tls","u",1,"d",1)).getStatusCode().value());
-        assertEquals(400, flowReport(Map.of("n",name+"_tcp","u",1.5,"d",1)).getStatusCode().value());
-        assertEquals(403, flowReport(Map.of("n",name+"0_tcp","u",1,"d",1)).getStatusCode().value());
+        assertEquals(409, flowReport(Map.of("n",name+"_tcp","u",11,"d",4,"batch",first)).getStatus().value());
+        assertEquals("sync:"+first, flowReport(Map.of("n",name+"_tcp","u",3,"d",2,"batch",second)).getResponseBody());
+        assertEquals("ok", flowReport(Map.of("n",name+"_tcp","u",3,"d",2,"batch",second,"after",first)).getResponseBody());
+        assertEquals("sync:"+second, flowReport(report).getResponseBody());
+        assertEquals("ok", flowReport(Map.of("n",name+"_udp","u",1,"d",6,"batch",first)).getResponseBody());
+        assertEquals(400, flowReport(Map.of("n",name+"_tls","u",1,"d",1)).getStatus().value());
+        assertEquals(400, flowReport(Map.of("n",name+"_tcp","u",1.5,"d",1)).getStatus().value());
+        assertEquals(403, flowReport(Map.of("n",name+"0_tcp","u",1,"d",1)).getStatus().value());
         jdbc.update("UPDATE tunnel SET in_node_id=? WHERE id=?", nodeId + 200, tunnel);
-        assertEquals(403, flowReport(report).getStatusCode().value());
+        assertEquals(403, flowReport(report).getStatus().value());
         assertEquals(26L, jdbc.queryForObject("SELECT in_flow FROM forward WHERE id=?", Long.class, forward));
         assertEquals(30L, jdbc.queryForObject("SELECT out_flow FROM user_tunnel WHERE id=?", Long.class, grant));
         assertEquals(56L, jdbc.queryForObject("SELECT in_flow+out_flow FROM user WHERE id=?", Long.class, user));
@@ -665,11 +661,11 @@ class PanelIT {
         long forward = forward(user, tunnel, 10002);
         String name = forward + "_" + user + "_" + grant + "_tcp";
         Map<String,Object> report = Map.of("n", name, "u", 1, "d", 8, "batch", "f".repeat(32));
-        assertEquals(422, flowReport(report).getStatusCode().value());
+        assertEquals(422, flowReport(report).getStatus().value());
         assertEquals(0L, jdbc.queryForObject("SELECT in_flow FROM forward WHERE id=?", Long.class, forward));
         assertEquals(0L, jdbc.queryForObject("SELECT out_flow FROM user WHERE id=?", Long.class, user));
         jdbc.update("UPDATE user_tunnel SET in_flow=0 WHERE id=?", grant);
-        assertEquals("ok", flowReport(report).getBody());
+        assertEquals("ok", flowReport(report).getResponseBody());
         assertEquals(16L, jdbc.queryForObject("SELECT in_flow FROM user_tunnel WHERE id=?", Long.class, grant));
     }
 
@@ -741,31 +737,30 @@ class PanelIT {
 
     @Test
     void unknownRoutesKeepTheirHttpStatus() {
-        var missing = rest.getForEntity("/missing-panel-route", String.class);
-        assertEquals(404, missing.getStatusCode().value());
-        var method = rest.postForEntity("/flow/test", "{}", String.class);
-        assertEquals(405, method.getStatusCode().value());
-        assertTrue(method.getHeaders().getAllow().contains(org.springframework.http.HttpMethod.GET));
+        var missing = rest.get().uri("/missing-panel-route").exchange().returnResult(String.class);
+        assertEquals(404, missing.getStatus().value());
+        var method = rest.post().uri("/flow/test").contentType(MediaType.APPLICATION_JSON).body("{}").exchange().returnResult();
+        assertEquals(405, method.getStatus().value());
+        assertTrue(method.getResponseHeaders().getAllow().contains(org.springframework.http.HttpMethod.GET));
     }
 
     @Test
     void composeHealthProbeIsAvailableOnlyOnPanelPort() {
-        var health = rest.getForEntity("/flow/test", String.class);
-        assertEquals(200, health.getStatusCode().value());
-        assertEquals("test", health.getBody());
+        var health = rest.get().uri("/flow/test").exchange().returnResult(String.class);
+        assertEquals(200, health.getStatus().value());
+        assertEquals("test", health.getResponseBody());
         String legacy = "http://127.0.0.1:" + LEGACY_PORT + "/flow/test";
-        assertEquals(403, rest.getForEntity(legacy, String.class).getStatusCode().value());
+        rest.get().uri(legacy).exchange().expectStatus().isEqualTo(403);
     }
 
     @Test
     void panelAndLegacyPortsAreIsolated() {
         String query = "/flow/upload?secret=" + NODE_SECRET;
-        assertEquals(403, rest.postForEntity(query, "{}", String.class).getStatusCode().value());
+        rest.post().uri(query).contentType(MediaType.APPLICATION_JSON).body("{}").exchange().expectStatus().isEqualTo(403);
         String legacy = "http://127.0.0.1:" + LEGACY_PORT;
-        assertEquals(403, rest.postForEntity(legacy + "/api/v1/node/list", "{}", String.class).getStatusCode().value());
-        assertEquals(400, rest.postForEntity(legacy + query,
-                new HttpEntity<>("{}", jsonHeaders()), String.class).getStatusCode().value());
-        assertEquals(403, rest.postForEntity(legacy + "/agent/enroll", "{}", String.class).getStatusCode().value());
+        rest.post().uri(legacy + "/api/v1/node/list").contentType(MediaType.APPLICATION_JSON).body("{}").exchange().expectStatus().isEqualTo(403);
+        rest.post().uri(legacy + query).contentType(MediaType.APPLICATION_JSON).body("{}").exchange().expectStatus().isEqualTo(400);
+        rest.post().uri(legacy + "/agent/enroll").contentType(MediaType.APPLICATION_JSON).body("{}").exchange().expectStatus().isEqualTo(403);
     }
 
     @Test
@@ -838,8 +833,7 @@ class PanelIT {
 
     @Test
     void installCommandSecretNeverReachesLogs() throws Exception {
-        jdbc.update("DELETE FROM vite_config WHERE name='ip'");
-        jdbc.update("INSERT INTO vite_config(id, name, value, time) SELECT COALESCE(MAX(id),0)+1, 'ip', 'panel.example.test:6365', 0 FROM vite_config");
+        useTestAgentPort();
         Logger root = (Logger) LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
         ListAppender<ILoggingEvent> appender = new ListAppender<>();
         appender.start();
@@ -856,7 +850,7 @@ class PanelIT {
             assertTrue(command.contains(SCRIPT_DIGEST + "  install.sh"));
             assertTrue(command.contains("--enroll"));
             bundle = command.split("printf '%s' '")[1].split("'")[0];
-            var grant = JSON.parseObject(new String(Base64.getDecoder().decode(bundle), java.nio.charset.StandardCharsets.UTF_8));
+            var grant = JSON.parseObject(new String(Base64.getDecoder().decode(bundle), StandardCharsets.UTF_8));
             token = grant.getString("token");
             assertNotNull(token);
             byte[] ca = Base64.getDecoder().decode(grant.getString("ca"));
@@ -874,11 +868,45 @@ class PanelIT {
         }
     }
 
+    private void useTestAgentPort() {
+        jdbc.update("INSERT INTO vite_config(name,value,time) VALUES ('ip',?,0) ON DUPLICATE KEY UPDATE value=VALUES(value)",
+                "127.0.0.1:" + TLS_PORT);
+    }
+
     private String invitation(long id) {
         JSONObject response = post("/api/v1/node/install", adminToken(), Map.of("id", id));
-        assertEquals(0, response.getIntValue("code"));
+        assertEquals(0, response.getIntValue("code"), response.getString("msg"));
         String command = response.getString("data");
         return command.split("printf '%s' '")[1].split("'")[0];
+    }
+
+    @Test
+    void securePortRequiresClientIdentityExceptForEnrollment() throws Exception {
+        useTestAgentPort();
+        byte[] data = Base64.getDecoder().decode(invitation(nodeId));
+        byte[] ca = Base64.getDecoder().decode(JSON.parseObject(data).getString("ca"));
+        var context = LiveAgent.trustOnly(ca);
+        for (String path : List.of("/flow/upload", "/flow/config", "/agent/peer", "/agent/check",
+                "/agent/renew", "/system-info?type=1", "/agent/enroll")) {
+            try (var socket = new java.net.Socket()) {
+                socket.connect(new java.net.InetSocketAddress("127.0.0.1", TLS_PORT), 2000);
+                try (var tls = (javax.net.ssl.SSLSocket) context.getSocketFactory()
+                        .createSocket(socket, "agent.flit.internal", TLS_PORT, true)) {
+                    tls.setSoTimeout(4000);
+                    var params = tls.getSSLParameters();
+                    params.setEndpointIdentificationAlgorithm("HTTPS");
+                    tls.setSSLParameters(params);
+                    tls.startHandshake();
+                    assertEquals("TLSv1.3", tls.getSession().getProtocol());
+                    String method = path.startsWith("/system-info") ? "GET" : "POST";
+                    String request = method + " " + path + " HTTP/1.1\r\nHost: agent.flit.internal\r\n"
+                            + "Connection: close\r\nContent-Length: 2\r\n\r\n{}";
+                    tls.getOutputStream().write(request.getBytes(StandardCharsets.US_ASCII));
+                    String expected = path.equals("/agent/enroll") ? "HTTP/1.1 401" : "HTTP/1.1 403";
+                    assertEquals(expected, new String(tls.getInputStream().readNBytes(12), StandardCharsets.US_ASCII), path);
+                }
+            }
+        }
     }
 
     private void offline(long id) throws InterruptedException {
@@ -907,8 +935,7 @@ class PanelIT {
     @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
     @EnabledIfEnvironmentVariable(named = "FLIT_AGENT_BIN", matches = ".+")
     void mixedAgentsKeepExistingTunnel(boolean entryFirst, @org.junit.jupiter.api.io.TempDir java.nio.file.Path temp) throws Exception {
-        jdbc.update("INSERT INTO vite_config(name,value,time) VALUES ('ip',?,0) ON DUPLICATE KEY UPDATE value=VALUES(value)",
-                "127.0.0.1:" + TLS_PORT);
+        useTestAgentPort();
         String inSecret = UUID.randomUUID().toString();
         String outSecret = UUID.randomUUID().toString();
         String sql = "INSERT INTO node(name, secret, ip, server_ip, port_sta, port_end, created_time, status) VALUES (?,?, '127.0.0.1','127.0.0.1',?,?,1,0)";
@@ -955,7 +982,7 @@ class PanelIT {
             LiveAgent.tcpRoundTrip(18000, echo);
             LiveAgent.udpRoundTrip(18000, udp);
             String old = "http://127.0.0.1:" + LEGACY_PORT + "/flow/config?secret=" + inSecret;
-            assertEquals(403, rest.postForEntity(old, "{}", String.class).getStatusCode().value());
+            rest.post().uri(old).contentType(MediaType.APPLICATION_JSON).body("{}").exchange().expectStatus().isEqualTo(403);
             for (int attempt = 0; attempt < 60 && jdbc.queryForObject(
                     "SELECT COUNT(*) FROM flow_receipt WHERE forward_id=?", Integer.class, forwardId) < 2; attempt++) {
                 Thread.sleep(200);
@@ -1026,14 +1053,14 @@ class PanelIT {
     void panelApiRequiresAnExplicitCrossOriginAndKeepsSettingsPrivate() throws Exception {
         String trusted = "https://admin.example.test";
         String base = "http://127.0.0.1:" + port;
-        try (var client = java.net.http.HttpClient.newBuilder()
-                .version(java.net.http.HttpClient.Version.HTTP_1_1)
-                .connectTimeout(java.time.Duration.ofSeconds(3)).build()) {
+        try (var client = HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1)
+                .connectTimeout(Duration.ofSeconds(3)).build()) {
             for (String origin : List.of(base, trusted, trusted + ".invalid", "null")) {
                 boolean allowed = origin.equals(base) || origin.equals(trusted);
                 for (boolean preflight : List.of(false, true)) {
                     var request = java.net.http.HttpRequest.newBuilder(URI.create(base + "/api/v1/node/list"))
-                            .timeout(java.time.Duration.ofSeconds(5)).header("Origin", origin);
+                            .timeout(Duration.ofSeconds(5)).header("Origin", origin);
                     if (preflight) {
                         request.header("Access-Control-Request-Method", "POST")
                                 .header("Access-Control-Request-Headers", "authorization, content-type")
@@ -1071,8 +1098,8 @@ class PanelIT {
         WebSocketSession first = monitor(ticket, new TextWebSocketHandler());
         try {
             assertEquals("flit.monitor.v1", first.getAcceptedProtocol());
-            try (var http = java.net.http.HttpClient.newHttpClient()) {
-                var rejected = http.newWebSocketBuilder().connectTimeout(java.time.Duration.ofSeconds(4))
+            try (var http = HttpClient.newHttpClient()) {
+                var rejected = http.newWebSocketBuilder().connectTimeout(Duration.ofSeconds(4))
                         .subprotocols("flit.monitor.v1", ticket)
                         .buildAsync(URI.create("ws://127.0.0.1:" + port + "/system-info?type=0"),
                                 new java.net.http.WebSocket.Listener() {});

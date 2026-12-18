@@ -5,7 +5,7 @@ import org.apache.coyote.http11.Http11NioProtocol;
 import org.apache.tomcat.util.net.SSLHostConfig;
 import org.apache.tomcat.util.net.SSLHostConfigCertificate;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.web.embedded.tomcat.TomcatServletWebServerFactory;
+import org.springframework.boot.tomcat.servlet.TomcatServletWebServerFactory;
 import org.springframework.boot.web.server.WebServerFactoryCustomizer;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -71,11 +71,11 @@ public final class AgentPorts implements WebServerFactoryCustomizer<TomcatServle
             connector.setPort(secure);
             connector.setScheme("https");
             connector.setSecure(true);
-            factory.addAdditionalTomcatConnectors(connector);
+            factory.addAdditionalConnectors(connector);
             if (Instant.now().isBefore(cutoff)) {
                 legacyConnector = new Connector();
                 legacyConnector.setPort(legacy);
-                factory.addAdditionalTomcatConnectors(legacyConnector);
+                factory.addAdditionalConnectors(legacyConnector);
             }
         } catch (Exception e) {
             throw new IllegalStateException("节点 TLS 初始化失败", e);

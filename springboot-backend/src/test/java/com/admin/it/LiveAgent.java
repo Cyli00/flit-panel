@@ -106,7 +106,7 @@ final class LiveAgent implements AutoCloseable {
         }
     }
 
-    static void rejectsMissingCertificate(int port, String service, byte[] ca) throws Exception {
+    static javax.net.ssl.SSLContext trustOnly(byte[] ca) throws Exception {
         var trust = java.security.KeyStore.getInstance("PKCS12");
         trust.load(null, null);
         trust.setCertificateEntry("ca", java.security.cert.CertificateFactory.getInstance("X.509")
@@ -115,6 +115,11 @@ final class LiveAgent implements AutoCloseable {
         tm.init(trust);
         var context = javax.net.ssl.SSLContext.getInstance("TLSv1.3");
         context.init(new javax.net.ssl.KeyManager[0], tm.getTrustManagers(), null);
+        return context;
+    }
+
+    static void rejectsMissingCertificate(int port, String service, byte[] ca) throws Exception {
+        var context = trustOnly(ca);
         byte[] digest = java.security.MessageDigest.getInstance("SHA-256").digest(service.getBytes(StandardCharsets.US_ASCII));
         try (var tcp = new Socket()) {
             tcp.connect(new InetSocketAddress("127.0.0.1", port), 2000);
