@@ -15,6 +15,7 @@ import com.admin.mapper.UserMapper;
 import com.admin.mapper.UserTunnelMapper;
 import com.admin.service.*;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
@@ -147,8 +148,13 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         }
 
         // 3. 生成令牌并返回用户信息
-        User user = validationResult.getUser();
-        upgradeLegacyPasswordHash(user, loginDto.getPassword());
+        User user = upgradeLegacyPasswordHash(validationResult.getUser(), loginDto.getPassword());
+        if (user == null) {
+            return R.err(ERROR_LOGIN_CREDENTIALS);
+        }
+        if (user.getStatus() == USER_STATUS_DISABLED) {
+            return R.err(ERROR_ACCOUNT_DISABLED);
+        }
         String token = JwtUtil.generateToken(user);
         
         // 4. 检查是否使用默认账号密码
@@ -329,12 +335,14 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
 
             // 5. 更新用户名和密码
             User updateUser = new User();
-            updateUser.setId(user.getId());
             updateUser.setUser(changePasswordDto.getNewUsername());
             updateUser.setPwd(PasswordUtil.hash(changePasswordDto.getNewPassword()));
             updateUser.setUpdatedTime(System.currentTimeMillis());
             
-            boolean result = this.updateById(updateUser);
+            // 以校验时的旧哈希为条件，防止并发改密/迁移被静默覆盖
+            boolean result = this.update(updateUser, new UpdateWrapper<User>()
+                    .eq("id", user.getId())
+                    .eq("pwd", user.getPwd()));
             return result ? R.ok("账号密码修改成功") : R.err(ERROR_UPDATE_FAILED);
             
         } catch (Exception e) {
@@ -388,19 +396,32 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
     }
 
     /**
-     * 旧的无盐 MD5 在登录成功后改写为 BCrypt（只有这时拿得到明文）
+     * 旧格式的密码在登录成功后改写为当前格式（只有这时拿得到明文）。
+     * <p>
+     * 用"pwd 仍等于刚才校验过的旧值"作为更新条件，避免覆盖并发写入的新密码
+     * （例如管理员刚重置的密码，或另一次并发登录已经完成的迁移）。条件未命中时重新读取，
+     * 用最新的哈希再校验一次明文。返回值就是数据库里实际保存的用户，token 必须按它签发；
+     * 返回 null 表示明文已不再匹配（密码被改了）。
      */
-    private void upgradeLegacyPasswordHash(User user, String rawPassword) {
+    private User upgradeLegacyPasswordHash(User user, String rawPassword) {
         if (!PasswordUtil.needsUpgrade(user.getPwd())) {
-            return;
+            return user;
         }
+        String oldHash = user.getPwd();
         String newHash = PasswordUtil.hash(rawPassword);
-        User update = new User();
-        update.setId(user.getId());
-        update.setPwd(newHash);
-        if (this.updateById(update)) {
+        boolean updated = this.update(new UpdateWrapper<User>()
+                .set("pwd", newHash)
+                .eq("id", user.getId())
+                .eq("pwd", oldHash));
+        if (updated) {
             user.setPwd(newHash);
+            return user;
         }
+        User latest = this.getById(user.getId());
+        if (latest == null || !PasswordUtil.matches(rawPassword, latest.getPwd())) {
+            return null;
+        }
+        return latest;
     }
 
     /**

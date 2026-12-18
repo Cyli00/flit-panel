@@ -1,6 +1,10 @@
 package com.admin.common.aop;
 
+import com.admin.common.lang.R;
 import org.junit.jupiter.api.Test;
+
+import java.util.Arrays;
+import java.util.HashMap;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -33,5 +37,21 @@ class LogAspectMaskTest {
         assertNull(LogAspect.maskSensitive(null));
         assertEquals("无参数", LogAspect.maskSensitive("无参数"));
         assertEquals("{\"n\":\"1_2_3\",\"u\":10}", LogAspect.maskSensitive("{\"n\":\"1_2_3\",\"u\":10}"));
+    }
+
+    @Test
+    void responseLogKeepsOnlyCodeMsgAndDataShape() {
+        String cmd = "curl -L https://example.test/install.sh -o ./install.sh && ./install.sh -a 1.2.3.4:6365 -s node-secret-xyz";
+        String out = LogAspect.summarizeResponse(R.ok(cmd));
+        assertFalse(out.contains("node-secret-xyz"), out);
+        assertTrue(out.contains("code:0"), out);
+        assertTrue(out.contains("<String len=" + cmd.length() + ">"), out);
+
+        HashMap<String, Object> login = new HashMap<>();
+        login.put("token", "eyJ.abc.def");
+        assertFalse(LogAspect.summarizeResponse(R.ok(login)).contains("eyJ"));
+        assertTrue(LogAspect.summarizeResponse(R.ok(Arrays.asList(1, 2, 3))).contains("size=3"));
+        assertTrue(LogAspect.summarizeResponse(R.err("端口转发不存在")).contains("端口转发不存在"));
+        assertEquals("无返回值", LogAspect.summarizeResponse(null));
     }
 }

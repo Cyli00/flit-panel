@@ -1,6 +1,10 @@
 package com.admin.it;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.admin.common.utils.JwtUtil;
+import com.admin.common.utils.PasswordUtil;
 import com.admin.entity.User;
 import com.admin.mapper.UserMapper;
 import com.alibaba.fastjson.JSON;
@@ -22,6 +26,15 @@ import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.jdbc.support.KeyHolder;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.slf4j.LoggerFactory;
+import org.springframework.web.socket.CloseStatus;
+import org.springframework.web.socket.TextMessage;
+import org.springframework.web.socket.WebSocketSession;
+import org.springframework.web.socket.client.standard.StandardWebSocketClient;
+import org.springframework.web.socket.handler.TextWebSocketHandler;
+
+import javax.sql.DataSource;
+import java.sql.Connection;
 
 import java.math.BigInteger;
 import java.security.MessageDigest;
@@ -54,6 +67,7 @@ class PanelIT {
         r.add("spring.datasource.username", () -> env("FLIT_IT_DB_USER", "gost"));
         r.add("spring.datasource.password", () -> env("FLIT_IT_DB_PASSWORD", "gosttest"));
         r.add("jwt-secret", () -> "integration-test-jwt-secret");
+        r.add("ws-token-recheck-ms", () -> "0");
         r.add("log-dir", () -> env("FLIT_IT_LOG_DIR", System.getProperty("java.io.tmpdir") + "/flit-it-logs"));
     }
 
@@ -70,6 +84,8 @@ class PanelIT {
     JdbcTemplate jdbc;
     @Autowired
     UserMapper userMapper;
+    @Autowired
+    DataSource dataSource;
 
     FakeGostNode node;
     long nodeId;
@@ -259,7 +275,7 @@ class PanelIT {
         assertNull(login("legacy", "wrong"));
         assertNotNull(login("legacy", "Passw0rd!"));
         String stored = jdbc.queryForObject("SELECT pwd FROM `user` WHERE `user`='legacy'", String.class);
-        assertTrue(stored.startsWith("$2"), "登录后应升级为 BCrypt，实际: " + stored);
+        assertTrue(stored.startsWith("$fp-hs256-bcrypt$"), "登录后应升级为 BCrypt，实际: " + stored);
         assertNotNull(login("legacy", "Passw0rd!"));
         assertNull(login("legacy", "wrong"));
     }
@@ -277,7 +293,7 @@ class PanelIT {
         JSONObject r = post("/api/v1/user/create", adminToken(), b);
         assertEquals(0, r.getIntValue("code"), r.toJSONString());
         String stored = jdbc.queryForObject("SELECT pwd FROM `user` WHERE `user`='fresh'", String.class);
-        assertTrue(stored.startsWith("$2"), stored);
+        assertTrue(stored.startsWith("$fp-hs256-bcrypt$"), stored);
         assertNotNull(login("fresh", "Fresh-pass-1"));
     }
 
@@ -313,5 +329,197 @@ class PanelIT {
         assertTrue(r.contains("upload="), r);
         String bad = rest.getForObject("/api/v1/open_api/sub_store?user=sub&pwd=nope", String.class);
         assertFalse(bad.contains("upload="), bad);
+    }
+
+    // ---------------------------------------------------------------- 审查补测：登录迁移与并发写
+
+    /** 等到至少 n 条登录迁移的 UPDATE 正在执行（被测试持有的行锁挡住），兼容 MySQL 5.7 和 8.0 */
+    private void awaitLockWaits(int n) throws Exception {
+        long deadline = System.currentTimeMillis() + 15000;
+        while (System.currentTimeMillis() < deadline) {
+            Integer waits = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM information_schema.processlist WHERE command = 'Query' AND info LIKE 'UPDATE user%SET pwd%'",
+                    Integer.class);
+            if (waits != null && waits >= n) return;
+            Thread.sleep(50);
+        }
+        fail("等待行锁超时：登录请求没有走到迁移更新");
+    }
+
+    private int code(String path, String token) {
+        return post(path, token, "{}").getIntValue("code");
+    }
+
+    @Test
+    void concurrentFirstLoginsBothGetWorkingTokens() throws Exception {
+        long u = user("race-login", md5("Passw0rd!"), 100, 0);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try (Connection lock = dataSource.getConnection()) {
+            lock.setAutoCommit(false);
+            // 持有这一行的写锁，让两次登录都校验完旧 MD5、都卡在迁移的 UPDATE 上
+            lock.createStatement().executeQuery("SELECT id FROM `user` WHERE id = " + u + " FOR UPDATE").close();
+            Future<String> a = pool.submit(() -> login("race-login", "Passw0rd!"));
+            Future<String> b = pool.submit(() -> login("race-login", "Passw0rd!"));
+            awaitLockWaits(2);
+            lock.commit();
+            String ta = a.get(30, TimeUnit.SECONDS), tb = b.get(30, TimeUnit.SECONDS);
+            assertNotNull(ta);
+            assertNotNull(tb);
+            assertEquals(0, code("/api/v1/user/package", ta), "第一个 token 不能用");
+            assertEquals(0, code("/api/v1/user/package", tb), "第二个 token 不能用");
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void passwordResetDuringFirstLoginIsNotOverwritten() throws Exception {
+        long u = user("race-reset", md5("Old-passw0rd"), 100, 0);
+        String resetHash = PasswordUtil.hash("New-passw0rd");
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try (Connection admin = dataSource.getConnection()) {
+            admin.setAutoCommit(false);
+            // 模拟管理员重置密码：先写入新哈希但不提交
+            try (PreparedStatement ps = admin.prepareStatement("UPDATE `user` SET pwd = ? WHERE id = ?")) {
+                ps.setString(1, resetHash);
+                ps.setLong(2, u);
+                ps.executeUpdate();
+            }
+            Future<String> oldLogin = pool.submit(() -> login("race-reset", "Old-passw0rd"));
+            awaitLockWaits(1);
+            admin.commit();
+            assertNull(oldLogin.get(30, TimeUnit.SECONDS), "密码已被重置，旧密码这次登录不该成功");
+        } finally {
+            pool.shutdownNow();
+        }
+        assertEquals(resetHash, jdbc.queryForObject("SELECT pwd FROM `user` WHERE id=?", String.class, u),
+                "重置后的新密码被登录迁移覆盖了");
+        assertNull(login("race-reset", "Old-passw0rd"));
+        assertNotNull(login("race-reset", "New-passw0rd"));
+    }
+
+    @Test
+    void longLegacyPasswordKeepsFullLengthAfterMigration() throws Exception {
+        String base = String.join("", Collections.nCopies(10, "abcdefgh")); // 80 字节
+        String pwd = base + "-tail-A";
+        String variant = base + "-tail-B"; // 只有第 72 字节之后不同
+        user("long-pwd", md5(pwd), 100, 0);
+        assertNull(login("long-pwd", variant), "迁移前就该失败");
+        assertNotNull(login("long-pwd", pwd));
+        assertTrue(jdbc.queryForObject("SELECT pwd FROM `user` WHERE `user`='long-pwd'", String.class)
+                .startsWith("$fp-hs256-bcrypt$"));
+        assertNull(login("long-pwd", variant), "迁移后第 72 字节之后的内容也必须参与校验");
+        assertNotNull(login("long-pwd", pwd));
+    }
+
+    @Test
+    void outOfOrderEditsNeverLeaveDuplicatePorts() throws Exception {
+        long t1 = tunnel("t1");
+        long x = forward(1L, t1, 10001);
+        String token = adminToken();
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            // A：只改名字、保留 10001，节点对它的回复延迟 3 秒（模拟网络延迟）
+            CountDownLatch aAtNode = node.delayNext("UpdateService", 3000);
+            Future<JSONObject> a = pool.submit(() -> post("/api/v1/forward/update", token,
+                    editBody(x, t1, "renamed", 10001)));
+            assertTrue(aAtNode.await(10, TimeUnit.SECONDS));
+            // B：同一条转发改到 10002
+            Future<JSONObject> b = pool.submit(() -> post("/api/v1/forward/update", token,
+                    editBody(x, t1, "moved", 10002)));
+            Thread.sleep(800);
+            // C：新建一条转发，要 10001（若 B 已抢先保存，10001 会被当成空闲）
+            Map<String, Object> c = new HashMap<>();
+            c.put("name", "c");
+            c.put("tunnelId", t1);
+            c.put("remoteAddr", "1.1.1.1:80");
+            c.put("inPort", 10001);
+            post("/api/v1/forward/create", token, c);
+            a.get(30, TimeUnit.SECONDS);
+            b.get(30, TimeUnit.SECONDS);
+        } finally {
+            pool.shutdownNow();
+        }
+        List<Integer> ports = jdbc.queryForList("SELECT in_port FROM forward WHERE tunnel_id=?", Integer.class, t1);
+        assertEquals(new HashSet<>(ports).size(), ports.size(), "同一节点出现重复入口端口: " + ports);
+    }
+
+    private Map<String, Object> editBody(long id, long tunnelId, String name, int inPort) {
+        Map<String, Object> b = new HashMap<>();
+        b.put("id", id);
+        b.put("userId", 1);
+        b.put("name", name);
+        b.put("tunnelId", tunnelId);
+        b.put("remoteAddr", "1.1.1.1:80");
+        b.put("inPort", inPort);
+        return b;
+    }
+
+    @Test
+    void failedPauseKeepsForwardActiveUntilNodeConfirms() {
+        long t1 = tunnel("t1");
+        long u = user("pause-fail", "x", 1, 2 * GB);
+        long ut = userTunnel(u, t1, 100, 0);
+        long f = forward(u, t1, 10001);
+        node.failAll("PauseService", "pause failed on node");
+        uploadFlow(f + "_" + u + "_" + ut);
+        assertEquals(1, jdbc.queryForObject("SELECT status FROM forward WHERE id=?", Integer.class, f),
+                "节点没暂停成功，库里不该显示已暂停");
+        node.failAll("PauseService", "OK");
+        uploadFlow(f + "_" + u + "_" + ut);
+        assertEquals(0, jdbc.queryForObject("SELECT status FROM forward WHERE id=?", Integer.class, f));
+    }
+
+    // ---------------------------------------------------------------- 审查补测：日志与 WebSocket
+
+    @Test
+    void installCommandSecretNeverReachesLogs() {
+        jdbc.update("DELETE FROM vite_config WHERE name='ip'");
+        jdbc.update("INSERT INTO vite_config(id, name, value, time) SELECT COALESCE(MAX(id),0)+1, 'ip', 'panel.example.test:6365', 0 FROM vite_config");
+        Logger root = (Logger) LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        root.addAppender(appender);
+        try {
+            Map<String, Object> b = new HashMap<>();
+            b.put("id", nodeId);
+            JSONObject r = post("/api/v1/node/install", adminToken(), b);
+            assertEquals(0, r.getIntValue("code"), r.toJSONString());
+            assertTrue(r.getString("data").contains(NODE_SECRET), "接口本身应返回带密钥的命令");
+        } finally {
+            root.detachAppender(appender);
+        }
+        assertFalse(appender.list.isEmpty(), "没有捕获到请求日志");
+        for (ILoggingEvent e : appender.list) {
+            assertFalse(e.getFormattedMessage().contains(NODE_SECRET), "日志里出现了节点密钥: " + e.getFormattedMessage());
+        }
+    }
+
+    @Test
+    void adminWebSocketIsClosedOnceUserIsDisabled() throws Exception {
+        long u = user("ws-user", md5("Passw0rd!"), 100, 0);
+        String token = login("ws-user", "Passw0rd!");
+        BlockingQueue<String> received = new LinkedBlockingQueue<>();
+        CompletableFuture<CloseStatus> closed = new CompletableFuture<>();
+        WebSocketSession ws = new StandardWebSocketClient().doHandshake(new TextWebSocketHandler() {
+            @Override
+            protected void handleTextMessage(WebSocketSession s, TextMessage m) {
+                received.add(m.getPayload());
+            }
+
+            @Override
+            public void afterConnectionClosed(WebSocketSession s, CloseStatus status) {
+                closed.complete(status);
+            }
+        }, "ws://127.0.0.1:" + port + "/system-info?type=0&secret=" + token).get(10, TimeUnit.SECONDS);
+        try {
+            node.sendRaw("{\"probe\":1}");
+            assertNotNull(received.poll(5, TimeUnit.SECONDS), "有效 token 时应收到节点推送");
+            jdbc.update("UPDATE `user` SET status=0 WHERE id=?", u);
+            node.sendRaw("{\"probe\":2}");
+            closed.get(5, TimeUnit.SECONDS);
+        } finally {
+            if (ws.isOpen()) ws.close();
+        }
     }
 }

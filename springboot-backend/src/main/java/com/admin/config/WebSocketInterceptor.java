@@ -65,6 +65,9 @@ public class WebSocketInterceptor extends HttpSessionHandshakeInterceptor {
             boolean b = tokenAuthChecker.isActive(secret);
             if (!b) return false;
             attributes.put("id", JwtUtil.getUserIdFromToken(secret));
+            // 连接建立后发送消息前还要复查，见 WebSocketServer.sendToAdmin
+            attributes.put("authToken", secret);
+            attributes.put("authCheckedAt", System.currentTimeMillis());
         }
         attributes.put("type", type);
         return true;

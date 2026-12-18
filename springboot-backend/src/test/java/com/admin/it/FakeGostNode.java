@@ -9,12 +9,18 @@ import org.springframework.web.socket.client.standard.StandardWebSocketClient;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
 
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 /**
  * 测试用的假 gost 节点：通过 /system-info WebSocket 连上面板，
  * 记录面板下发的每条命令，并对所有命令回复 "OK"。
+ * 可以让下一条某类命令的回复延迟（模拟网络延迟），或让某类命令一直回复失败（模拟节点执行失败）。
  * 不连接任何真实节点或服务器。
  */
 public class FakeGostNode extends TextWebSocketHandler {
@@ -33,6 +39,30 @@ public class FakeGostNode extends TextWebSocketHandler {
     private final AESCrypto crypto;
     private final List<Command> commands = new CopyOnWriteArrayList<>();
     private WebSocketSession session;
+    private final Map<String, Long> delayNext = new ConcurrentHashMap<>();
+    private final Map<String, CountDownLatch> delayedArrived = new ConcurrentHashMap<>();
+    private final Map<String, String> failWith = new ConcurrentHashMap<>();
+    private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
+
+    /** 下一条 type 命令延迟 ms 毫秒再回复；返回的 latch 在这条命令到达时归零 */
+    public CountDownLatch delayNext(String type, long ms) {
+        CountDownLatch latch = new CountDownLatch(1);
+        delayedArrived.put(type, latch);
+        delayNext.put(type, ms);
+        return latch;
+    }
+
+    /** 之后所有 type 命令都回复 message 而不是 OK */
+    public void failAll(String type, String message) {
+        failWith.put(type, message);
+    }
+
+    /** 以节点身份主动发一条消息（不带 requestId，面板会转发给管理端连接） */
+    public void sendRaw(String text) throws Exception {
+        synchronized (this) {
+            session.sendMessage(new TextMessage(text));
+        }
+    }
 
     public FakeGostNode(String secret) {
         this.secret = secret;
@@ -48,6 +78,7 @@ public class FakeGostNode extends TextWebSocketHandler {
     }
 
     public void close() throws Exception {
+        scheduler.shutdownNow();
         if (session != null && session.isOpen()) {
             session.close();
         }
@@ -79,9 +110,26 @@ public class FakeGostNode extends TextWebSocketHandler {
         JSONObject reply = new JSONObject();
         reply.put("type", type + "Response");
         reply.put("requestId", requestId);
-        reply.put("message", "OK");
+        reply.put("message", failWith.getOrDefault(type, "OK"));
+        String text = reply.toJSONString();
+
+        Long delay = delayNext.remove(type);
+        if (delay != null) {
+            CountDownLatch latch = delayedArrived.remove(type);
+            if (latch != null) latch.countDown();
+            // 另起线程延迟回复，不挡住后面其他命令的处理
+            scheduler.schedule(() -> {
+                try {
+                    synchronized (this) {
+                        s.sendMessage(new TextMessage(text));
+                    }
+                } catch (Exception ignored) {
+                }
+            }, delay, TimeUnit.MILLISECONDS);
+            return;
+        }
         synchronized (this) {
-            s.sendMessage(new TextMessage(reply.toJSONString()));
+            s.sendMessage(new TextMessage(text));
         }
     }
 }

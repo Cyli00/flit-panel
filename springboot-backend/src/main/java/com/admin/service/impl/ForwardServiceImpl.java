@@ -5,6 +5,7 @@ import com.admin.common.dto.ForwardUpdateDto;
 import com.admin.common.dto.ForwardWithTunnelDto;
 import com.admin.common.dto.GostDto;
 import com.admin.common.lang.R;
+import com.admin.common.utils.ForwardLocks;
 import com.admin.common.utils.GostUtil;
 import com.admin.common.utils.JwtUtil;
 import com.admin.common.utils.WebSocketServer;
@@ -12,6 +13,7 @@ import com.admin.entity.*;
 import com.admin.mapper.ForwardMapper;
 import com.admin.service.*;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.alibaba.fastjson.JSONObject;
 import lombok.Data;
@@ -143,6 +145,12 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
 
     @Override
     public R updateForward(ForwardUpdateDto forwardUpdateDto) {
+        synchronized (ForwardLocks.of(forwardUpdateDto.getId())) {
+            return updateForwardLocked(forwardUpdateDto);
+        }
+    }
+
+    private R updateForwardLocked(ForwardUpdateDto forwardUpdateDto) {
         // 1. 获取当前用户信息
         UserInfo currentUser = getCurrentUserInfo();
         if (currentUser.getRoleId() != ADMIN_ROLE_ID) {
@@ -267,6 +275,12 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
 
     @Override
     public R deleteForward(Long id) {
+        synchronized (ForwardLocks.of(id)) {
+            return deleteForwardLocked(id);
+        }
+    }
+
+    private R deleteForwardLocked(Long id) {
         // 1. 获取当前用户信息
         UserInfo currentUser = getCurrentUserInfo();
 
@@ -327,6 +341,12 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
 
     @Override
     public R forceDeleteForward(Long id) {
+        synchronized (ForwardLocks.of(id)) {
+            return forceDeleteForwardLocked(id);
+        }
+    }
+
+    private R forceDeleteForwardLocked(Long id) {
         // 1. 获取当前用户信息
         UserInfo currentUser = getCurrentUserInfo();
 
@@ -349,6 +369,12 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
      * 改变转发状态（暂停/恢复）
      */
     private R changeForwardStatus(Long id, int targetStatus, String operation, String gostMethod) {
+        synchronized (ForwardLocks.of(id)) {
+            return changeForwardStatusLocked(id, targetStatus, operation, gostMethod);
+        }
+    }
+
+    private R changeForwardStatusLocked(Long id, int targetStatus, String operation, String gostMethod) {
         // 1. 获取当前用户信息
         UserInfo currentUser = getCurrentUserInfo();
 
@@ -1308,7 +1334,8 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
      */
     private void updateForwardStatusToError(Forward forward) {
         forward.setStatus(FORWARD_STATUS_ERROR);
-        this.updateById(forward);
+        // 只改状态，避免整行覆盖其他请求刚保存的字段
+        this.update(new UpdateWrapper<Forward>().set("status", FORWARD_STATUS_ERROR).eq("id", forward.getId()));
     }
 
     /**
