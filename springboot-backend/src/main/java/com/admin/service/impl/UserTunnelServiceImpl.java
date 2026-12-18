@@ -331,7 +331,7 @@ public class UserTunnelServiceImpl extends ServiceImpl<UserTunnelMapper, UserTun
             
         } catch (Exception e) {
             // 服务删除失败，记录错误
-            throw new RuntimeException("删除转发服务失败，转发ID：" + forward.getId() + "，错误：" + e.getMessage(), e);
+            throw new IllegalStateException("删除转发服务失败", e);
         }
     }
     

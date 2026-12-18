@@ -6,6 +6,8 @@ import com.admin.common.dto.GostDto;
 import com.admin.common.dto.NodeDto;
 import com.admin.common.dto.NodeUpdateDto;
 import com.admin.common.lang.R;
+import com.admin.common.exception.RequestRejectedException;
+import com.admin.common.exception.RequestRejectedException;
 import com.admin.common.utils.WebSocketServer;
 import com.admin.entity.Node;
 import com.admin.entity.Tunnel;
@@ -220,7 +222,7 @@ public class NodeServiceImpl extends ServiceImpl<NodeMapper, Node> implements No
     public Node getNodeById(Long id) {
         Node node = this.getById(id);
         if (node == null) {
-            throw new RuntimeException(ERROR_NODE_NOT_FOUND);
+            throw new RequestRejectedException(ERROR_NODE_NOT_FOUND);
         }
         return node;
     }
@@ -420,22 +422,22 @@ public class NodeServiceImpl extends ServiceImpl<NodeMapper, Node> implements No
     private void validatePortRange(Integer portSta, Integer portEnd) {
         // 检查起始端口是否为空
         if (portSta == null) {
-            throw new RuntimeException(ERROR_PORT_STA_REQUIRED);
+            throw new RequestRejectedException(ERROR_PORT_STA_REQUIRED);
         }
         
         // 检查结束端口是否为空
         if (portEnd == null) {
-            throw new RuntimeException(ERROR_PORT_END_REQUIRED);
+            throw new RequestRejectedException(ERROR_PORT_END_REQUIRED);
         }
         
         // 检查端口范围是否在有效区间内
         if (portSta < 1 || portSta > 65535 || portEnd < 1 || portEnd > 65535) {
-            throw new RuntimeException(ERROR_PORT_RANGE_INVALID);
+            throw new RequestRejectedException(ERROR_PORT_RANGE_INVALID);
         }
         
         // 检查端口顺序是否正确
         if (portEnd < portSta) {
-            throw new RuntimeException(ERROR_PORT_ORDER_INVALID);
+            throw new RequestRejectedException(ERROR_PORT_ORDER_INVALID);
         }
     }
 

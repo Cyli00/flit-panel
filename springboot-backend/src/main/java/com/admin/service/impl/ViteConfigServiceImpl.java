@@ -22,6 +22,7 @@ import java.util.Map;
  * @since 2025-07-24
  */
 @Service
+@lombok.extern.slf4j.Slf4j
 public class ViteConfigServiceImpl extends ServiceImpl<ViteConfigMapper, ViteConfig> implements ViteConfigService {
 
     // ========== 常量定义 ==========
@@ -102,7 +103,8 @@ public class ViteConfigServiceImpl extends ServiceImpl<ViteConfigMapper, ViteCon
             }
             return R.ok(SUCCESS_UPDATE_MSG);
         } catch (Exception e) {
-            return R.err(ERROR_UPDATE_MSG + ": " + e.getMessage());
+            log.error("更新配置失败，异常类型 {}", e.getClass().getName());
+            return R.err(ERROR_UPDATE_MSG);
         }
     }
 
@@ -127,7 +129,8 @@ public class ViteConfigServiceImpl extends ServiceImpl<ViteConfigMapper, ViteCon
             updateOrCreateConfig(name, value);
             return R.ok(SUCCESS_UPDATE_MSG);
         } catch (Exception e) {
-            return R.err(ERROR_UPDATE_MSG + ": " + e.getMessage());
+            log.error("更新配置失败，异常类型 {}", e.getClass().getName());
+            return R.err(ERROR_UPDATE_MSG);
         }
     }
 

@@ -679,6 +679,37 @@ class PanelIT {
     }
 
     @Test
+    void malformedIdsAndUnknownRequestFieldsStayOutOfLogsAndErrors() {
+        String marker = "private-" + UUID.randomUUID();
+        String token = adminToken();
+        Logger root = (Logger) LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
+        ListAppender<ILoggingEvent> capture = new ListAppender<>();
+        capture.start();
+        root.addAppender(capture);
+        try {
+            var lookup = post("/api/v1/config/get", "invalid-header", Map.of("name", marker));
+            assertNotNull(lookup);
+            for (String path : List.of("/api/v1/node/delete", "/api/v1/node/install")) {
+                JSONObject rejected = post(path, token, Map.of("id", marker));
+                assertEquals(-2, rejected.getIntValue("code"));
+                assertFalse(rejected.toJSONString().contains(marker));
+            }
+            assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM node WHERE id=?", Integer.class, nodeId));
+        } finally {
+            root.detachAppender(capture);
+            capture.stop();
+        }
+        assertFalse(capture.list.isEmpty());
+        for (ILoggingEvent event : capture.list) {
+            assertFalse(event.getFormattedMessage().contains(marker));
+            assertFalse(event.getFormattedMessage().contains(token));
+            if (event.getThrowableProxy() != null) {
+                assertFalse(ch.qos.logback.classic.spi.ThrowableProxyUtil.asString(event.getThrowableProxy()).contains(marker));
+            }
+        }
+    }
+
+    @Test
     void installCommandSecretNeverReachesLogs() throws Exception {
         jdbc.update("DELETE FROM vite_config WHERE name='ip'");
         jdbc.update("INSERT INTO vite_config(id, name, value, time) SELECT COALESCE(MAX(id),0)+1, 'ip', 'panel.example.test:6365', 0 FROM vite_config");
