@@ -7,6 +7,7 @@ import { toast } from 'react-hot-toast';
 import { useNavigate } from 'react-router-dom';
 import { isWebViewFunc } from '@/utils/panel';
 import { siteConfig } from '@/config/site';
+import { SubscriptionModal } from '@/components/subscription-modal';
 import { updatePassword } from '@/api';
 import { safeLogout } from '@/utils/logout';
 interface PasswordForm {
@@ -27,6 +28,7 @@ interface MenuItem {
 
 export default function ProfilePage() {
   const navigate = useNavigate();
+  const [subscriptionOpen, setSubscriptionOpen] = useState(false);
   const { isOpen, onOpen, onOpenChange } = useDisclosure();
   const [username, setUsername] = useState('');
   const [isAdmin, setIsAdmin] = useState(false);
@@ -222,6 +224,19 @@ export default function ProfilePage() {
                 <span className="text-xs text-foreground text-center">修改密码</span>
               </button>
               
+              <button
+                className="flex flex-col items-center p-3 rounded-2xl bg-gray-50 dark:bg-default-100"
+                onClick={() => setSubscriptionOpen(true)}
+              >
+                <div className="w-10 h-10 bg-teal-100 dark:bg-teal-500/20 text-teal-600 dark:text-teal-300 rounded-full flex items-center justify-center mb-2">
+                  <svg aria-hidden="true" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
+                    <path d="M4 4a16 16 0 0 1 16 16M4 10a10 10 0 0 1 10 10" strokeLinecap="round" />
+                    <circle cx="6" cy="18" fill="currentColor" r="2" />
+                  </svg>
+                </div>
+                <span className="text-xs text-foreground text-center">流量订阅</span>
+              </button>
+
               {/* 退出登录 */}
               <button
                 onClick={handleLogout}
@@ -260,6 +275,8 @@ export default function ProfilePage() {
 
       
 
+
+      {subscriptionOpen && <SubscriptionModal onClose={() => setSubscriptionOpen(false)} />}
 
       {/* 修改密码弹窗 */}
       <Modal 
