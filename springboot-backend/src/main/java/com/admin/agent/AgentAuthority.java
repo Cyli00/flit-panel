@@ -49,7 +49,8 @@ public final class AgentAuthority {
     private final X509Certificate issuer;
     private final PrivateKey key;
 
-    public AgentAuthority(@Value("${agent.pki-dir:./agent-pki}") String directory) throws Exception {
+    public AgentAuthority(@Value("${agent.pki-dir:./agent-pki}") String directory,
+                          @Value("${agent.pki-required:false}") boolean required) throws Exception {
         Path dir = Files.createDirectories(Path.of(directory).resolve("authority"));
         if (dir.getFileSystem().supportedFileAttributeViews().contains("posix")) {
             Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwx------"));
@@ -61,6 +62,7 @@ public final class AgentAuthority {
                 throw new IOException("另一个进程正在初始化节点 CA");
             }
             if (Files.notExists(file)) {
+                if (required) throw new IOException("缺少原节点 CA，请核对挂载的证书卷");
                 KeyPair pair = generateKey();
                 var name = new X500Name("CN=Flit Agent CA");
                 var ca = sign(name, name, pair.getPublic(), pair.getPrivate(), 3650, null);
