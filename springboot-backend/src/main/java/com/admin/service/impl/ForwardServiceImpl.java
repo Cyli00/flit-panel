@@ -473,9 +473,8 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
         }
 
         // 9. 更新转发状态
-        forward.setStatus(targetStatus);
-        forward.setUpdatedTime(System.currentTimeMillis());
-        boolean result = this.updateById(forward);
+        boolean result = this.update(new UpdateWrapper<Forward>().eq("id", forward.getId())
+                .set("status", targetStatus).set("updated_time", System.currentTimeMillis()));
 
         return result ? R.ok("服务已" + operation) : R.err("更新状态失败");
     }

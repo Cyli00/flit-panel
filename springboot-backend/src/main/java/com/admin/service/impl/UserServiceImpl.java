@@ -356,15 +356,16 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         if (resetFlowDto.getType() == 1){ // 清零账号流量
             User user = this.getById(resetFlowDto.getId());
             if (user == null) return R.err(ERROR_USER_NOT_FOUND);
-            user.setInFlow(0L);
-            user.setOutFlow(0L);
-            this.updateById(user);
+            if (!this.update(new UpdateWrapper<User>().eq("id", user.getId()).set("in_flow", 0).set("out_flow", 0))) {
+                return R.err(ERROR_UPDATE_FAILED);
+            }
         }else { // 清零隧道流量
             UserTunnel tunnel = userTunnelService.getById(resetFlowDto.getId());
             if (tunnel == null) return R.err("隧道不存在");
-            tunnel.setInFlow(0L);
-            tunnel.setOutFlow(0L);
-            userTunnelService.updateById(tunnel);
+            if (!userTunnelService.update(new UpdateWrapper<UserTunnel>().eq("id", tunnel.getId())
+                    .set("in_flow", 0).set("out_flow", 0))) {
+                return R.err(ERROR_UPDATE_FAILED);
+            }
         }
         return R.ok();
     }

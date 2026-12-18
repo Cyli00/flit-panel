@@ -170,6 +170,31 @@ public class GostUtil {
         return WebSocketServer.send_msg(node_id, data, "PauseService");
     }
 
+    public static boolean pauseConfirmed(GostDto reply, String service) {
+        return reply != null && ("OK".equals(reply.getMsg()) || ("service " + service + " not found").equals(reply.getMsg()));
+    }
+
+    public static boolean pauseEntryConfirmed(Long nodeId, String name) {
+        GostDto reply = PauseService(nodeId, name);
+        if (reply == null) {
+            return false;
+        }
+        if ("OK".equals(reply.getMsg())) {
+            return true;
+        }
+        String remaining;
+        if (pauseConfirmed(reply, name + "_tcp")) {
+            remaining = name + "_udp";
+        } else if (pauseConfirmed(reply, name + "_udp")) {
+            remaining = name + "_tcp";
+        } else {
+            return false;
+        }
+        JSONObject request = new JSONObject();
+        request.put("services", java.util.List.of(remaining));
+        return pauseConfirmed(WebSocketServer.send_msg(nodeId, request, "PauseService"), remaining);
+    }
+
     public static GostDto ResumeService(Long node_id, String name) {
         JSONObject data = new JSONObject();
         JSONArray services = new JSONArray();
