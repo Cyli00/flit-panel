@@ -87,9 +87,12 @@ export default function NodePage() {
   const [errors, setErrors] = useState<Record<string, string>>({});
   
   // 安装命令相关状态
-  const [installCommandModal, setInstallCommandModal] = useState(false);
-  const [installCommand, setInstallCommand] = useState('');
-  const [currentNodeName, setCurrentNodeName] = useState('');
+  const [installation, setInstallation] = useState<{
+    name: string;
+    command: string;
+    fingerprint: string;
+    local: boolean;
+  } | null>(null);
   const [revokeTarget, setRevokeTarget] = useState<Node | null>(null);
   const [revoking, setRevoking] = useState(false);
   
@@ -491,10 +494,14 @@ export default function NodePage() {
     
     try {
       const res = await getNodeInstallCommand(node.id);
-      if (res.code === 0 && res.data) {
-        setInstallCommand(res.data);
-        setCurrentNodeName(node.name);
-        setInstallCommandModal(true);
+      if (res.code === 0 && res.data && 'caFingerprint' in res && typeof res.caFingerprint === 'string' &&
+          /^[0-9a-f]{64}$/.test(res.caFingerprint) && 'localScript' in res && typeof res.localScript === 'boolean') {
+        setInstallation({
+          name: node.name,
+          command: res.data,
+          fingerprint: res.caFingerprint,
+          local: res.localScript
+        });
       } else {
         toast.error(res.msg || '获取安装命令失败');
       }
@@ -508,8 +515,7 @@ export default function NodePage() {
   };
 
   const closeInstall = () => {
-    setInstallCommandModal(false);
-    setInstallCommand('');
+    setInstallation(null);
   };
 
   const revoke = async () => {
@@ -532,8 +538,9 @@ export default function NodePage() {
   };
 
   const handleManualCopy = async () => {
+    if (!installation) return;
     try {
-      await navigator.clipboard.writeText(installCommand);
+      await navigator.clipboard.writeText(installation.command);
       toast.success('安装命令已复制到剪贴板');
       closeInstall();
     } catch (error) {
@@ -1092,7 +1099,7 @@ export default function NodePage() {
           </ModalContent>
         </Modal>
         <Modal 
-          isOpen={installCommandModal} 
+          isOpen={installation !== null}
           onClose={closeInstall}
           size="2xl"
         scrollBehavior="outside"
@@ -1100,15 +1107,23 @@ export default function NodePage() {
         placement="center"
         >
           <ModalContent>
-            <ModalHeader>安全接入 · {currentNodeName}</ModalHeader>
+            <ModalHeader>安全接入 · {installation?.name}</ModalHeader>
             <ModalBody>
               <div className="space-y-4">
                 <p className="text-sm text-default-600">
-                  在这台节点上用 root 执行。命令 10 分钟内有效，仅限本节点使用，请勿分享。
+                  在对应主机上用 root 执行。命令 10 分钟内有效，仅供本节点使用，请勿分享。
                 </p>
+                <div className="text-sm">
+                  <span>首次安装请与面板启动日志中的 CA SHA-256 核对</span>
+                  <code className="block break-all text-xs mt-1 select-all">{installation?.fingerprint}</code>
+                </div>
+                {installation?.local && (
+                  <p className="text-sm text-warning-700">开发版本需要在已核验的 install.sh 所在目录执行。</p>
+                )}
                 <div className="relative">
                   <Textarea
-                    value={installCommand}
+                    aria-label="节点安装命令"
+                    value={installation?.command ?? ''}
                     readOnly
                     variant="bordered"
                     minRows={4}
@@ -1119,7 +1134,7 @@ export default function NodePage() {
                   />
                 </div>
                 <div className="text-xs text-default-500">
-                  脚本会保留原端口和隧道，切换时已有连接可能短暂中断。逐台迁移，先确认当前节点恢复在线再升级另一端。
+                  脚本保留端口和隧道，切换时连接可能中断。确认当前节点在线后再迁移另一端。两端均完成后，在隧道页启用双向验证。
                 </div>
               </div>
             </ModalBody>

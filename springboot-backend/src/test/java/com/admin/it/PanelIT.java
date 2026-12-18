@@ -65,6 +65,7 @@ class PanelIT {
     private static final String NODE_SECRET = "it-node-secret-0123456789";
 
     private static final int LEGACY_PORT = portForTest();
+    private static final String SCRIPT_DIGEST = "b".repeat(64);
     private static final int TLS_PORT = portForTest();
 
     private static int portForTest() {
@@ -86,6 +87,8 @@ class PanelIT {
         r.add("spring.datasource.username", () -> env("FLIT_IT_DB_USER", "gost"));
         r.add("spring.datasource.password", () -> env("FLIT_IT_DB_PASSWORD", "gosttest"));
         r.add("agent.port", () -> TLS_PORT);
+        r.add("flit.release", () -> "v1.3.0");
+        r.add("flit.install.sha256", () -> SCRIPT_DIGEST);
         r.add("agent.legacy-port", () -> LEGACY_PORT);
         r.add("subscription.legacy-until", () -> java.time.Instant.now().plusSeconds(600).toString());
         r.add("agent.legacy-until", () -> java.time.Instant.now().plusSeconds(600).toString());
@@ -676,26 +679,40 @@ class PanelIT {
     }
 
     @Test
-    void installCommandSecretNeverReachesLogs() {
+    void installCommandSecretNeverReachesLogs() throws Exception {
         jdbc.update("DELETE FROM vite_config WHERE name='ip'");
         jdbc.update("INSERT INTO vite_config(id, name, value, time) SELECT COALESCE(MAX(id),0)+1, 'ip', 'panel.example.test:6365', 0 FROM vite_config");
         Logger root = (Logger) LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
         ListAppender<ILoggingEvent> appender = new ListAppender<>();
         appender.start();
         root.addAppender(appender);
+        String bundle;
+        String token;
         try {
-            Map<String, Object> b = new HashMap<>();
-            b.put("id", nodeId);
-            JSONObject r = post("/api/v1/node/install", adminToken(), b);
-            assertEquals(0, r.getIntValue("code"), r.toJSONString());
-            assertFalse(r.getString("data").contains(NODE_SECRET));
-            assertTrue(r.getString("data").contains("--enroll"));
+            var result = post("/api/v1/node/install", adminToken(), Map.of("id", nodeId));
+            assertEquals(0, result.getIntValue("code"));
+            String command = result.getString("data");
+            assertFalse(command.contains(NODE_SECRET));
+            assertFalse(result.getBooleanValue("localScript"));
+            assertTrue(command.contains("releases/download/v1.3.0/install.sh"));
+            assertTrue(command.contains(SCRIPT_DIGEST + "  install.sh"));
+            assertTrue(command.contains("--enroll"));
+            bundle = command.split("printf '%s' '")[1].split("'")[0];
+            var grant = JSON.parseObject(new String(Base64.getDecoder().decode(bundle), java.nio.charset.StandardCharsets.UTF_8));
+            token = grant.getString("token");
+            assertNotNull(token);
+            byte[] ca = Base64.getDecoder().decode(grant.getString("ca"));
+            String fingerprint = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(ca));
+            assertEquals(fingerprint, result.getString("caFingerprint"));
+            assertEquals(fingerprint, grant.getString("fingerprint"));
+            assertTrue(command.contains("FLIT_CA_SHA256=" + fingerprint));
         } finally {
             root.detachAppender(appender);
         }
         assertFalse(appender.list.isEmpty(), "没有捕获到请求日志");
-        for (ILoggingEvent e : appender.list) {
-            assertFalse(e.getFormattedMessage().contains(NODE_SECRET), "日志里出现了节点密钥: " + e.getFormattedMessage());
+        for (ILoggingEvent event : appender.list) {
+            String message = event.getFormattedMessage();
+            assertFalse(message.contains(NODE_SECRET) || message.contains(bundle) || message.contains(token), "节点凭据进入日志");
         }
     }
 

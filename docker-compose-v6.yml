@@ -46,6 +46,7 @@ services:
     restart: unless-stopped
     environment:
       FLIT_RELEASE: dev
+      FLIT_INSTALL_SHA256: dev
       AGENT_PKI_DIR: /app/agent-pki
       AGENT_LEGACY_UNTIL: ${AGENT_LEGACY_UNTIL:-}
       DB_HOST: mysql

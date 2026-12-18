@@ -85,6 +85,8 @@ public class NodeServiceImpl extends ServiceImpl<NodeMapper, Node> implements No
     @Value("${flit.release:dev}")
     private String release;
 
+    @Value("${flit.install.sha256:}")
+    private String installSha256;
 
     // ========== 公共接口实现 ==========
 
@@ -366,12 +368,18 @@ public class NodeServiceImpl extends ServiceImpl<NodeMapper, Node> implements No
         return buildInstallCommand(node);
     }
 
-    /**
-     * 构建节点安装命令
-     * 
-     * @param node 节点对象
-     * @return 格式化的安装命令
-     */
+    @lombok.Getter
+    private static final class InstallCommand extends R {
+        private final String caFingerprint;
+        private final boolean localScript;
+
+        private InstallCommand(String command, String caFingerprint, boolean localScript) {
+            setData(command);
+            this.caFingerprint = caFingerprint;
+            this.localScript = localScript;
+        }
+    }
+
     private R buildInstallCommand(Node node) {
         ViteConfig viteConfig = viteConfigService.getOne(new QueryWrapper<ViteConfig>().eq("name", "ip"));
         if (viteConfig == null) return R.err("请先前往网站配置中设置ip");
@@ -380,11 +388,21 @@ public class NodeServiceImpl extends ServiceImpl<NodeMapper, Node> implements No
             if (!release.matches("dev|v[0-9]+[.][0-9]+[.][0-9]+")) {
                 return R.err("面板发布版本无效");
             }
-            String asset = "dev".equals(release) ? "latest/download" : "download/" + release;
-            String bundle = enrollment.invite(node, viteConfig.getValue().trim());
-            return R.ok("curl -fsSL --proto '=https' --proto-redir '=https' --max-time 45 --retry 2 "
-                    + "https://github.com/Cyli00/flit-panel/releases/" + asset + "/install.sh -o ./install.sh"
-                    + " && printf '%s' '" + bundle + "' | bash ./install.sh --enroll");
+            boolean local = "dev".equals(release);
+            if (!local && !installSha256.matches("[a-f0-9]{64}")) {
+                return R.err("缺少本版本的安装脚本摘要，请检查部署配置");
+            }
+            var grant = enrollment.invite(node, viteConfig.getValue().trim());
+            String command = "printf '%s' '" + grant.bundle() + "' | FLIT_CA_SHA256=" + grant.fingerprint()
+                    + " bash ./install.sh --enroll";
+            if (!local) {
+                command = "(set -eu; umask 077; work=$(mktemp -d /tmp/flit-install.XXXXXXXX); "
+                        + "trap 'rm -f -- \"$work/install.sh\"; rmdir -- \"$work\"' EXIT; cd \"$work\"; "
+                        + "curl -fsSL --proto '=https' --proto-redir '=https' --max-time 45 --max-filesize 1048576 --retry 2 "
+                        + "https://github.com/Cyli00/flit-panel/releases/download/" + release + "/install.sh -o install.sh; "
+                        + "echo '" + installSha256 + "  install.sh' | sha256sum -c -; " + command + ")";
+            }
+            return new InstallCommand(command, grant.fingerprint(), local);
         } catch (IllegalArgumentException e) {
             return R.err("请将节点接入地址配置为主机名或 IP 加端口，IPv6 请加方括号");
         } catch (Exception e) {
