@@ -205,6 +205,13 @@ vendor/
 *.db
 *.sqlite
 *.sqlite3
+.flit-db-upgrade.lock
+.flit-restore.*/
+mysql84-*/
+database_backup_*.sql
+.flit-install.lock
+.flit.*/
+.flit-db-tls/
 
 # 配置文件中的敏感信息
 config-local.json
