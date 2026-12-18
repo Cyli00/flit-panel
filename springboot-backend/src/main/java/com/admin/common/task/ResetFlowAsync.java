@@ -1,14 +1,9 @@
 package com.admin.common.task;
 
-import com.admin.common.utils.ForwardLocks;
-import com.admin.common.utils.GostUtil;
-import com.admin.entity.Forward;
-import com.admin.entity.Tunnel;
 import com.admin.entity.User;
 import com.admin.entity.UserTunnel;
-import com.admin.service.ForwardService;
-import com.admin.service.TunnelService;
 import com.admin.service.UserService;
+import com.admin.service.QuotaEnforcer;
 import com.admin.service.UserTunnelService;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
@@ -19,7 +14,6 @@ import org.springframework.scheduling.annotation.Scheduled;
 
 import javax.annotation.Resource;
 import java.time.LocalDate;
-import java.util.Date;
 import java.util.List;
 
 @Slf4j
@@ -34,10 +28,7 @@ public class ResetFlowAsync {
     UserTunnelService userTunnelService;
 
     @Resource
-    ForwardService forwardService;
-
-    @Resource
-    TunnelService tunnelService;
+    QuotaEnforcer quotaEnforcer;
 
     /**
      * 每天0点执行流量重置任务
@@ -191,58 +182,25 @@ public class ResetFlowAsync {
     }
 
 
-    public void user(){
-        // 查询过期用户
-        List<User> user_list = userService.list(new QueryWrapper<User>().ne("role_id", 0).eq("status", 1).isNotNull("exp_time").lt("exp_time", new Date().getTime()));
-        for (User user : user_list) {
-            // 查询对应转发
-            List<Forward> forwardList = forwardService.list(new QueryWrapper<Forward>().eq("user_id", user.getId()).eq("status", 1));
-            for (Forward forward : forwardList) {
-                UserTunnel userTunnel = userTunnelService.getOne(new QueryWrapper<UserTunnel>().eq("user_id", forward.getUserId()).eq("tunnel_id", forward.getTunnelId()));
-                if (userTunnel != null) {
-                    synchronized (ForwardLocks.of(forward.getId())) {
-                        pauseForwardService(forward, userTunnel.getId());
-                        // 只改状态，不用列表里的旧数据整行覆盖（可能把并发编辑的端口写回去）
-                        forwardService.update(new UpdateWrapper<Forward>().set("status", 0).eq("id", forward.getId()));
-                    }
-                }
-            }
-            user.setStatus(0);
-            userService.updateById(user);
+    public void user() {
+        long now = System.currentTimeMillis();
+        var expired = userService.list(new QueryWrapper<User>().select("id")
+                .ne("role_id", 0).lt("exp_time", now));
+        for (User user : expired) {
+            userService.update(new UpdateWrapper<User>().eq("id", user.getId()).ne("role_id", 0)
+                    .eq("status", 1).lt("exp_time", now).set("status", 0));
+            quotaEnforcer.check(user.getId(), null);
         }
     }
 
-
-    public void userTunnel(){
-        // 查询过期隧道
-        List<UserTunnel> user_tunnel_list = userTunnelService.list(new QueryWrapper<UserTunnel>().eq("status", 1).isNotNull("exp_time").lt("exp_time", new Date().getTime()));
-        // 查询对应转发
-        for (UserTunnel userTunnel : user_tunnel_list) {
-            List<Forward> forwardList = forwardService.list(new QueryWrapper<Forward>().eq("tunnel_id", userTunnel.getTunnelId()).eq("user_id", userTunnel.getUserId()).eq("status", 1));
-            for (Forward forward : forwardList) {
-                synchronized (ForwardLocks.of(forward.getId())) {
-                    pauseForwardService(forward, userTunnel.getId());
-                    forwardService.update(new UpdateWrapper<Forward>().set("status", 0).eq("id", forward.getId()));
-                }
-            }
-            userTunnel.setStatus(0);
-            userTunnelService.updateById(userTunnel);
+    public void userTunnel() {
+        long now = System.currentTimeMillis();
+        var expired = userTunnelService.list(new QueryWrapper<UserTunnel>().select("id", "user_id")
+                .lt("exp_time", now));
+        for (UserTunnel grant : expired) {
+            userTunnelService.update(new UpdateWrapper<UserTunnel>().eq("id", grant.getId())
+                    .eq("status", 1).lt("exp_time", now).set("status", 0));
+            quotaEnforcer.check(grant.getUserId(), grant.getId());
         }
-    }
-
-
-    private void pauseForwardService(Forward forward, Integer userTunnelId) {
-        Tunnel tunnel = tunnelService.getById(forward.getTunnelId());
-        if (tunnel == null) return;
-
-        GostUtil.PauseService(tunnel.getInNodeId(), buildServiceName(forward.getId(), forward.getUserId(), userTunnelId));
-        if (tunnel.getType() == 2){
-            GostUtil.PauseRemoteService(tunnel.getOutNodeId(), buildServiceName(forward.getId(), forward.getUserId(), userTunnelId));
-        }
-    }
-
-
-    private String buildServiceName(Long forwardId, Integer userId, Integer userTunnelId) {
-        return forwardId + "_" + userId + "_" + userTunnelId;
     }
 }

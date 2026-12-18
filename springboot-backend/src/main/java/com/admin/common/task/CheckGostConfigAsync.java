@@ -21,6 +21,9 @@ import java.util.Objects;
 public class CheckGostConfigAsync {
 
     @Resource
+    private QuotaEnforcer quotaEnforcer;
+
+    @Resource
     private NodeService nodeService;
 
     @Resource
@@ -74,6 +77,8 @@ public class CheckGostConfigAsync {
                             if (forward == null) {
                                 log.info("删除孤立的服务: {} (节点: {})", service.getName(), node.getId());
                                 GostUtil.DeleteService(node.getId(), forwardId + "_" + userId + "_" + userTunnelId);
+                            } else if (Objects.equals(forward.getUserId().toString(), userId)) {
+                                quotaEnforcer.checkForward(forward.getId());
                             }
                         }
 
