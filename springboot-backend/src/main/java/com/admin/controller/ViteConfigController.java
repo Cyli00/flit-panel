@@ -17,29 +17,21 @@ import java.util.Map;
  * @since 2025-07-24
  */
 @RestController
-@CrossOrigin
 @RequestMapping("/api/v1/config")
 public class ViteConfigController extends BaseController {
 
-    /**
-     * 获取所有网站配置
-     * 前端无需权限即可访问，用于获取网站基本信息
-     */
     @LogAnnotation
+    @RequireRole
     @PostMapping("/list")
     public R getConfigs() {
         return viteConfigService.getConfigs();
     }
 
-    /**
-     * 根据配置名获取配置值
-     * 前端无需权限即可访问，用于获取特定配置
-     */
     @LogAnnotation
     @PostMapping("/get")
-    public R getConfigByName(@RequestBody Map<String, Object> params) {
-        String name = params.get("name").toString();
-        return viteConfigService.getConfigByName(name);
+    public R getConfigByName(@RequestBody Map<String, String> params) {
+        if (!"app_name".equals(params.get("name"))) return R.err(403, "该配置不公开");
+        return viteConfigService.getConfigByName("app_name");
     }
 
     /**

@@ -27,7 +27,6 @@ import java.util.Map;
  * @since 2025-06-03
  */
 @RestController
-@CrossOrigin
 @RequestMapping("/api/v1/tunnel")
 public class TunnelController extends BaseController {
 

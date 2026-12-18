@@ -25,7 +25,7 @@
 
 从 [Cyli00/flit-panel 的正式版本](https://github.com/Cyli00/flit-panel/releases) 取得同一版本的脚本、清单和部署资产，核对校验值。正式版本尚未发布时不能直接运行面板生成的在线安装命令。
 
-- 全新安装在空目录运行 `bash panel_install.sh --install`。使用 SSH 本地转发或 HTTPS 反代访问面板，反代时设置 `WS_ALLOWED_ORIGINS`。保管好 `.env`、数据库备份、`.flit-db-tls` 和 `flit_agent_pki` 卷。
+- 全新安装在空目录运行 `bash panel_install.sh --install`。使用 SSH 本地转发或 HTTPS 反代访问面板，公网地址使用 HTTPS。默认同源访问，反代或分开部署时，把浏览器实际访问的完整来源写入 `WS_ALLOWED_ORIGINS`，例如 `https://panel.example.com`。多个来源用英文逗号分隔，禁止通配符和路径。WebView 切换面板后需重新登录。保管好 `.env`、数据库备份、`.flit-db-tls` 和 `flit_agent_pki` 卷。
 - 升级已有面板请先读 [升级顺序与回退](doc/TESTING.md)。普通更新命令不会升级 MySQL 大版本。
 - 将节点接入地址配置为节点可达的主机或 IP 加端口，默认 6367。通过可信渠道登录后，为每个已有节点选择安全迁移，在对应主机执行专属命令。首次安装先与面板启动日志中的 CA SHA-256 核对，脚本会自动验证指纹。正式发布的面板还会校验安装脚本与对应架构程序的摘要。源码开发环境请在已核验的本地 `install.sh` 所在目录执行。命令包含一次性凭据，避免分享或写入命令历史。
 - 一端仍旧时保留隧道原协议。两端安全上线后，在维护窗口为该隧道启用双向验证。切换保留端口和暂停状态，已有连接可能中断。授权缓存 30 秒，面板持续离线会阻止新连接。
