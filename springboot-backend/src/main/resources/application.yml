@@ -39,6 +39,8 @@ mybatis-plus:
 #    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
 
 jwt-secret: ${JWT_SECRET}
+# token 有效期（天）
+jwt-expire-days: ${JWT_EXPIRE_DAYS:7}
 log-dir: ${LOG_DIR}
 
 

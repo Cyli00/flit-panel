@@ -1,5 +1,7 @@
 package com.admin.common.aop;
 
+import java.util.regex.Pattern;
+
 
 import cn.hutool.core.util.ArrayUtil;
 import com.admin.common.utils.JwtUtil;
@@ -70,11 +72,11 @@ public class LogAspect {
         String controllerMethod = className + "." + methodName;
         
 
-        // 获取请求参数
-        String requestParams = getRequestParams(joinPoint);
+        // 获取请求参数（脱敏：密码、token、节点密钥不写进日志）
+        String requestParams = maskSensitive(getRequestParams(joinPoint));
         
         // 获取返回参数
-        String responseParams = returnValue != null ? JSON.toJSONString(returnValue) : "无返回值";
+        String responseParams = maskSensitive(returnValue != null ? JSON.toJSONString(returnValue) : "无返回值");
         
         // 合并为一条完整的日志信息
         String logMessage = String.format(
@@ -125,8 +127,8 @@ public class LogAspect {
             
 
             
-            // 获取请求参数
-            String requestParams = getRequestParams(joinPoint);
+            // 获取请求参数（脱敏）
+            String requestParams = maskSensitive(getRequestParams(joinPoint));
             
             // 获取异常信息
             String exceptionMsg = ex != null ? ex.getMessage() : "未知异常";
@@ -143,6 +145,20 @@ public class LogAspect {
         }
     }
     
+    private static final Pattern SENSITIVE_JSON_FIELD = Pattern.compile(
+            "(\"(?:pwd|password|currentPassword|newPassword|confirmPassword|token|secret)\"\\s*:\\s*)\"(?:[^\"\\\\]|\\\\.)*\"",
+            Pattern.CASE_INSENSITIVE);
+
+    /**
+     * 把 JSON 文本里敏感字段的值替换为 ***
+     */
+    static String maskSensitive(String text) {
+        if (text == null || text.isEmpty()) {
+            return text;
+        }
+        return SENSITIVE_JSON_FIELD.matcher(text).replaceAll("$1\"***\"");
+    }
+
     /**
      * 获取请求参数
      */
