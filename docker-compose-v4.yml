@@ -1,7 +1,6 @@
 services:
   mysql:
     image: mysql:8.4.13.1@sha256:2eefa37102820b382a2655dd5f0d3c237dc9e7101881cf8606f0552b134676ac
-    container_name: gost-mysql
     restart: unless-stopped
     environment:
       MYSQL_ROOT_HOST: localhost
@@ -42,12 +41,12 @@ services:
 
   backend:
     image: ghcr.io/cyli00/flit-panel/backend:dev
-    container_name: springboot-backend
     restart: unless-stopped
     environment:
       FLIT_RELEASE: dev
       FLIT_INSTALL_SHA256: dev
       AGENT_PKI_DIR: /app/agent-pki
+      AGENT_PKI_REQUIRED: ${AGENT_PKI_EXTERNAL:-false}
       AGENT_LEGACY_UNTIL: ${AGENT_LEGACY_UNTIL:-}
       DB_HOST: mysql
       DB_NAME: ${DB_NAME}
@@ -82,7 +81,6 @@ services:
 
   frontend:
     image: ghcr.io/cyli00/flit-panel/frontend:dev
-    container_name: vite-frontend
     restart: unless-stopped
     ports:
       - "${PANEL_BIND:-127.0.0.1}:${FRONTEND_PORT:-6366}:80"
@@ -101,14 +99,9 @@ volumes:
     name: flit_agent_pki
     external: ${AGENT_PKI_EXTERNAL:-false}
   backend_logs:
-    name: backend_logs
     driver: local
 
 
 networks:
   gost-network:
-    name: gost-network
     driver: bridge
-    ipam:
-      config:
-        - subnet: 172.20.0.0/16

@@ -93,6 +93,8 @@ stage_mysql84() {
     [[ -d "$origin" && ! -L "$origin" && -f "$origin/restore.sql" && ! -L "$origin/restore.sql" ]] || fail "需要 mysql_upgrade.sh 生成的恢复包目录"
     [[ -f .env && ! -L .env && -f docker-compose.yml ]] || fail "请在已完成安全升级的面板目录运行"
     [[ ! -e "$output" && ! -L "$output" ]] || fail "mysql84-deploy 已存在，请先检查上次准备的部署"
+    [[ -z "${COMPOSE_PROJECT_NAME:-}" && -z "${COMPOSE_FILE:-}" ]] || fail "请先取消终端中的 COMPOSE_PROJECT_NAME 和 COMPOSE_FILE，避免复用旧项目"
+    timeout 15 docker volume inspect flit_agent_pki >/dev/null 2>&1 || fail "找不到原 flit_agent_pki 卷，请先恢复节点 CA"
     if timeout 15 docker volume inspect mysql_data_84 >/dev/null 2>&1; then fail "新数据库卷已存在，禁止自动复用"; fi
     local file
     for file in restore.sql source.sha256 57.stats 80.stats 84.stats 57.check 80.check 84.check; do
@@ -103,15 +105,17 @@ stage_mysql84() {
         fail "恢复包校验失败，不能切换数据库"
     prepare
     mkdir "$destination"
-    cp -- .env "$destination/.env"
+    local project
+    project="flit84-$(openssl rand -hex 8)"
+    [[ $project =~ ^flit84-[0-9a-f]{16}$ ]] || fail "生成独立项目名失败"
+    sed -E '/^[[:space:]]*(export[[:space:]]+)?(COMPOSE_PROJECT_NAME|COMPOSE_FILE|AGENT_PKI_EXTERNAL)[[:space:]]*=/d' .env > "$destination/.env"
+    printf '\nCOMPOSE_PROJECT_NAME=%s\nAGENT_PKI_EXTERNAL=true\n' "$project" >> "$destination/.env"
     if ! grep -q '^DB_ROOT_PASSWORD=' "$destination/.env"; then
         printf '\nDB_ROOT_PASSWORD=%s\n' "$(openssl rand -hex 24)" >> "$destination/.env"
     fi
     for key in DB_USER DB_NAME DB_PASSWORD DB_ROOT_PASSWORD JWT_SECRET; do
         grep -Eq "^${key}=.+$" "$destination/.env" || fail "请检查 .env 的 $key"
     done
-    sed -i '/^AGENT_PKI_EXTERNAL=/d' "$destination/.env"
-    printf '\nAGENT_PKI_EXTERNAL=true\n' >> "$destination/.env"
     cp -- "$origin/restore.sql" "$destination/gost.sql"
     cmp "$origin/restore.sql" "$destination/gost.sql"
     mysql_readable "$destination/gost.sql"
@@ -122,6 +126,7 @@ stage_mysql84() {
     [[ ! -d "$destination" ]] || fail "部署目录发生冲突"
     echo "已在 mysql84-deploy 生成配置，没有启停原服务。请确保使用了停写、排空后导出的最终备份"
     echo "核对 .env 和原 flit_agent_pki 卷，在原目录停止旧应用和旧库并保留所有数据卷"
+    echo "新项目 $project 使用独立容器名和网络。请保留新 .env 的项目名，不要传入旧项目的 -p"
     echo "到新目录执行 docker compose up -d --wait mysql，核对行数、流量及账号后再启动其余服务"
     echo "恢复写入前可以停新库回到旧目录。恢复写入后需先对账和回放增量，不能直接切回"
 }
@@ -161,6 +166,7 @@ prepare() {
     sed -i 's/\r$//' "$stage/$stack"
     mv -- "$stage/$stack" "$stage/compose.yml"
     if grep -q ':dev$' "$stage/compose.yml"; then fail "请选择已发布且包含镜像摘要的版本"; fi
+    grep -Eq '^ +FLIT_INSTALL_SHA256: [a-f0-9]{64}$' "$stage/compose.yml" || fail "缺少 Agent 安装脚本摘要"
     grep -Eq 'image: ghcr.io/cyli00/flit-panel/backend@sha256:[a-f0-9]{64}$' "$stage/compose.yml" || fail "后端镜像缺少摘要"
     grep -Eq 'image: ghcr.io/cyli00/flit-panel/frontend@sha256:[a-f0-9]{64}$' "$stage/compose.yml" || fail "前端镜像缺少摘要"
 }
