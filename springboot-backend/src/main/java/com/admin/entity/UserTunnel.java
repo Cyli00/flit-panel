@@ -2,8 +2,6 @@ package com.admin.entity;
 
 import java.io.Serializable;
 
-import com.baomidou.mybatisplus.annotation.FieldStrategy;
-import com.baomidou.mybatisplus.annotation.TableField;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 import com.baomidou.mybatisplus.annotation.IdType;
@@ -43,7 +41,6 @@ public class UserTunnel implements Serializable {
 
     private Long expTime;
 
-    @TableField(updateStrategy = FieldStrategy.IGNORED)
     private Integer speedId;
 
     private Integer num;
