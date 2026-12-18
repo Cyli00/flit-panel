@@ -10,9 +10,10 @@
 2. 如果有旧 Agent，在受控网络设置 `LEGACY_BIND`、原 `BACKEND_PORT` 和 `AGENT_LEGACY_UNTIL`。截止时间使用 UTC 的 ISO 8601 格式，最长 30 天。逐台迁移并验证原端口后清空旧入口设置。凭据切换后不会自动退回旧协议。安装意外中止可用 `bash /etc/gost/flit-install.sh --recover` 复核。
 3. 订阅客户端在个人菜单生成流量订阅凭据，使用 HTTPS 和 Authorization 请求头。旧查询需单独设置 `SUBSCRIPTION_LEGACY_UNTIL`，最长 30 天。首次生成后该账号永久停用旧查询，需更换可能泄露的登录密码。
 4. 单独安排数据库窗口。预先进行版本兼容检查和完整恢复演练。正式导出前停止新业务写入并排空上报，停止面板写入后用 `bash panel_install.sh --backup` 备份。用 `bash mysql_upgrade.sh 备份.sql` 在 amd64 主机按 5.7、8.0、8.4 顺序验证标准库，留足磁盘空间。恢复包包含敏感数据。
-5. 在原部署目录用 8.4 版本的 `bash panel_install.sh --stage-mysql84 恢复包目录` 生成 `mysql84-deploy`。核对配置、原节点 CA 和数据卷。保留新目录生成的 `COMPOSE_PROJECT_NAME`，避免用 `-p` 或终端变量覆盖。新旧容器、日志与网络独立，运维用 `docker compose exec 服务名`，不依赖固定容器名。两套服务共用节点 CA 和对外端口，不能同时运行。保留新目录生成的 `COMPOSE_PROJECT_NAME`，避免用 `-p` 或终端变量覆盖。新旧容器、日志与网络独立，运维用 `docker compose exec 服务名`，不依赖固定容器名。两套服务共用节点 CA 和对外端口，不能同时运行。旧服务停止并保留原卷后，在新目录先执行 `docker compose up -d --wait mysql`。核对 `84.stats`、账号和权限后才启动其余服务。禁止将 5.7 卷挂给 8.4。恢复写入前可停止新服务并使用旧目录和原卷回退，已有新写入时先对账并回放增量。
+5. 在原部署目录用 8.4 版本的 `bash panel_install.sh --stage-mysql84 恢复包目录` 生成 `mysql84-deploy`。核对配置、原节点 CA 和数据卷。保留新目录生成的 `COMPOSE_PROJECT_NAME`，避免用 `-p` 或终端变量覆盖。新旧容器、日志与网络独立，运维用 `docker compose exec 服务名`，不依赖固定容器名。两套服务共用节点 CA 和对外端口，不能同时运行。旧服务停止并保留原卷后，在新目录先执行 `docker compose up -d --wait mysql`。核对 `84.stats`、账号和权限后才启动其余服务。禁止将 5.7 卷挂给 8.4。恢复写入前可停止新服务并使用旧目录和原卷回退，已有新写入时先对账并回放增量。
 6. 数据库证书有效期两年，剩余 60 天内可用 `bash panel_install.sh --renew-db-tls` 续签，并在 MySQL 中执行 `ALTER INSTANCE RELOAD TLS`。保留原 CA。完成数据库观察后再单独升级 Spring Boot。
 7. 单独切换到 Spring Boot 3.5.16，数据库和证书保持不变。检查登录、验证码、管理 WebSocket、流量上报、两端隧道和异常响应。回退时用同一数据库版本和同一节点 CA 的前一版镜像。
+8. 在 Spring Boot 3.5.16 上单独将运行环境切换到 Java 25。验证容器健康检查和日志后，再单独升级至 Spring Boot 4.2.1。复测第 7 步，特别核对 Jackson 3 下验证码、订阅、安装命令的响应内容和状态码。
 
 ## 密码哈希（password-hash-upgrade / PASSWORD_HASH_UPGRADE）
 
