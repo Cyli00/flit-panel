@@ -729,6 +729,9 @@ class PanelIT {
             first.migrate(invitation(firstId));
             online(firstId, first, "1.3.0");
             first.check(true);
+            Map<String, Object> switchRequest = Map.of("id", t, "protocol", "tls");
+            assertNotEquals(0, post("/api/v1/tunnel/secure", adminToken(), switchRequest).getIntValue("code"));
+            assertEquals("tls", jdbc.queryForObject("SELECT protocol FROM tunnel WHERE id=?", String.class, t));
             LiveAgent.assertPortClosed(18000);
             LiveAgent.assertPortClosed(exitPort);
             try (var udpProbe = new java.net.DatagramSocket(18000)) {
@@ -751,10 +754,51 @@ class PanelIT {
             assertEquals(0, post("/api/v1/forward/pause", adminToken(), Map.of("id", forwardId)).getIntValue("code"));
             assertEquals(0, post("/api/v1/forward/resume", adminToken(), Map.of("id", forwardId)).getIntValue("code"));
             LiveAgent.tcpRoundTrip(18000, echo);
+            if (entryFirst) {
+                long missing = forward(1, t, 18009);
+                assertNotEquals(0, post("/api/v1/tunnel/secure", adminToken(), switchRequest).getIntValue("code"));
+                assertEquals("tls", jdbc.queryForObject("SELECT protocol FROM tunnel WHERE id=?", String.class, t));
+                LiveAgent.tcpRoundTrip(18000, echo);
+                jdbc.update("DELETE FROM forward WHERE id=?", missing);
+            }
+            if (!entryFirst) {
+                assertEquals(0, post("/api/v1/forward/pause", adminToken(), Map.of("id", forwardId)).getIntValue("code"));
+            }
+            JSONObject transition = post("/api/v1/tunnel/secure", adminToken(), switchRequest);
+            assertEquals(0, transition.getIntValue("code"), transition.getString("msg"));
+            assertEquals("flit-tls", jdbc.queryForObject("SELECT protocol FROM tunnel WHERE id=?", String.class, t));
+            assertEquals(0, post("/api/v1/tunnel/secure", adminToken(), switchRequest).getIntValue("code"));
+            if (!entryFirst) {
+                LiveAgent.assertPortClosed(18000);
+                LiveAgent.assertPortClosed(exitPort);
+                assertEquals(0, post("/api/v1/forward/resume", adminToken(), Map.of("id", forwardId)).getIntValue("code"));
+            }
+            LiveAgent.tcpRoundTrip(18000, echo);
+            LiveAgent.udpRoundTrip(18000, udp);
+            entry.close();
+            exit.close();
+            exit.start(false);
+            entry.start(false);
+            online(in, entry, "1.3.0");
+            online(out, exit, "1.3.0");
+            LiveAgent.tcpRoundTrip(18000, echo);
+            LiveAgent.udpRoundTrip(18000, udp);
+            String bundle = invitation(nodeId);
+            byte[] authority = Base64.getDecoder().decode(com.alibaba.fastjson2.JSON.parseObject(Base64.getDecoder().decode(bundle)).getString("ca"));
+            LiveAgent.rejectsMissingCertificate(exitPort, forwardId + "_1_0", authority);
+            JSONObject added = post("/api/v1/forward/create", adminToken(), Map.of(
+                    "name", "verified", "tunnelId", t, "inPort", 18001, "remoteAddr", "127.0.0.1:" + echo.getLocalPort()));
+            assertEquals(0, added.getIntValue("code"), added.getString("msg"));
+            LiveAgent.tcpRoundTrip(18001, echo);
+            LiveAgent.udpRoundTrip(18001, udp);
             first.renew();
             assertEquals(0, post("/api/v1/node/revoke", adminToken(), Map.of("id", firstId)).getIntValue("code"));
             first.check(false);
             second.check(true);
+            second.close();
+            second.start(false);
+            online(secondId, second, "1.3.0");
+            LiveAgent.rejectedRoundTrip(18000, echo);
         }
     }
 

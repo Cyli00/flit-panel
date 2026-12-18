@@ -9,6 +9,7 @@ import com.admin.common.dto.UserTunnelDto;
 import com.admin.common.dto.UserTunnelQueryDto;
 import com.admin.common.dto.UserTunnelUpdateDto;
 import com.admin.common.lang.R;
+import com.admin.service.RelayUpgrade;
 import com.admin.service.TunnelService;
 import com.admin.service.UserTunnelService;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -35,6 +36,17 @@ public class TunnelController extends BaseController {
     
     @Autowired
     private UserTunnelService userTunnelService;
+
+    @Autowired
+    private RelayUpgrade relayUpgrade;
+
+    public record RelayRequest(Long id, String protocol) {}
+
+    @RequireRole
+    @PostMapping("/secure")
+    public R upgradeRelay(@RequestBody RelayRequest request) {
+        return relayUpgrade.upgrade(request.id(), request.protocol());
+    }
 
     @LogAnnotation
     @RequireRole
