@@ -9,8 +9,8 @@ import com.admin.common.lang.R;
 import com.admin.common.utils.AdminSocketTickets;
 import com.admin.agent.AgentEnrollment;
 import com.admin.common.utils.WebSocketServer;
-import javax.annotation.Resource;
-import javax.servlet.http.HttpServletResponse;
+import jakarta.annotation.Resource;
+import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 

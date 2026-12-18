@@ -5,6 +5,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.validation.FieldError;
 import org.springframework.validation.ObjectError;
+import org.springframework.web.ErrorResponse;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -40,7 +41,8 @@ public class GlobalExceptionHandler {
     }
 
     @ExceptionHandler(Exception.class)
-    public R unexpected(Exception e) {
+    public R unexpected(Exception e) throws Exception {
+        if (e instanceof ErrorResponse) throw e;
         String location = java.util.Arrays.stream(e.getStackTrace())
                 .filter(frame -> frame.getClassName().startsWith("com.admin."))
                 .findFirst().map(StackTraceElement::toString).orElse("framework");

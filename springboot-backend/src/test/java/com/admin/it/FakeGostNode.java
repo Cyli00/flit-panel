@@ -77,7 +77,7 @@ public class FakeGostNode extends TextWebSocketHandler {
     public void connect(int port) throws Exception {
         String url = "ws://127.0.0.1:" + port + "/system-info?type=1&secret=" + secret
                 + "&version=test&http=0&tls=0&socks=0";
-        session = new StandardWebSocketClient().doHandshake(this, url).get(10, TimeUnit.SECONDS);
+        session = new StandardWebSocketClient().execute(this, url).get(10, TimeUnit.SECONDS);
         sendRaw("{\"memory_usage\":0}");
         if (!acknowledged.await(5, TimeUnit.SECONDS)) {
             throw new IllegalStateException("未收到面板的心跳响应");
