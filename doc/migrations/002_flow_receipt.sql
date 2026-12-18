@@ -6,4 +6,4 @@ CREATE TABLE IF NOT EXISTS `flow_receipt` (
   `output_bytes` bigint NOT NULL,
   PRIMARY KEY (`forward_id`, `transport`),
   CONSTRAINT `fk_flow_receipt_forward` FOREIGN KEY (`forward_id`) REFERENCES `forward` (`id`) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;

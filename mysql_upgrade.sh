@@ -163,7 +163,7 @@ main() {
     restore 84 "$v84" "$work/stage-80.sql"
     mv -- "$work/stage-84.sql" "$work/restore.sql"
     rm -f -- "$work"/{stage-57.sql,stage-80.sql,*.err}
-    (cd "$work" && sha256sum restore.sql source.sha256 *.stats *.check > SHA256SUMS)
+    (cd "$work" && sha256sum -- restore.sql source.sha256 *.stats *.check > SHA256SUMS)
     mv -Tn -- "$work" "$target"
     [[ ! -d "$work" ]] || fail "目标目录已被占用"
     work=

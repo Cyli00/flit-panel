@@ -61,7 +61,7 @@ public class CodeGenerator {
             throw new MybatisPlusException("请设置数据库环境变量: DB_HOST, DB_NAME, DB_USER, DB_PASSWORD");
         }
         
-        dsc.setUrl("jdbc:mysql://" + dbHost + "/" + dbName + "?useUnicode=true&useSSL=false&characterEncoding=utf8&serverTimezone=Asia/Shanghai");
+        dsc.setUrl("jdbc:mysql://" + dbHost + "/" + dbName + "?useUnicode=true&sslMode=VERIFY_IDENTITY&trustCertificateKeyStoreUrl=file:/app/db-tls/ca.p12&trustCertificateKeyStoreType=PKCS12&trustCertificateKeyStorePassword=changeit&fallbackToSystemTrustStore=false&allowPublicKeyRetrieval=false&allowLoadLocalInfile=false&connectTimeout=5000&socketTimeout=30000&characterEncoding=utf8&serverTimezone=Asia/Shanghai");
         dsc.setDriverName("com.mysql.cj.jdbc.Driver");
         dsc.setUsername(dbUser);
         dsc.setPassword(dbPassword);
