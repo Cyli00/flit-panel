@@ -6,6 +6,7 @@ import com.admin.common.utils.JwtUtil;
 import com.admin.common.utils.TokenAuthChecker;
 import com.admin.agent.AgentIdentity;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.server.ServerHttpRequest;
 import org.springframework.web.socket.WebSocketHttpHeaders;
 import org.springframework.http.server.ServerHttpResponse;
@@ -45,7 +46,7 @@ public class WebSocketInterceptor extends HttpSessionHandshakeInterceptor {
             Object value = serverHttpRequest.getServletRequest().getAttribute(AgentIdentity.ATTRIBUTE);
             if (!(value instanceof AgentIdentity identity) || version == null || !version.matches("[a-zA-Z0-9._-]{1,64}")
                     || !flag(http) || !flag(tls) || !flag(socks)) {
-                return false;
+                return forbidden(response);
             }
             attributes.put("id", identity.nodeId());
             attributes.put(AgentIdentity.ATTRIBUTE, identity);
@@ -55,16 +56,16 @@ public class WebSocketInterceptor extends HttpSessionHandshakeInterceptor {
             attributes.put("socks",socks);
         } else {
             if (!"0".equals(type) || secret != null) {
-                return false;
+                return forbidden(response);
             }
             WebSocketHttpHeaders headers = new WebSocketHttpHeaders(request.getHeaders());
             var protocols = headers.getSecWebSocketProtocol();
             if (protocols.size() != 2 || !AdminSocketTickets.PROTOCOL.equals(protocols.get(0))) {
-                return false;
+                return forbidden(response);
             }
             String token = tickets.redeem(protocols.get(1), headers.getOrigin());
             if (token == null || !tokenAuthChecker.isActive(token) || JwtUtil.getRoleIdFromToken(token) != 0) {
-                return false;
+                return forbidden(response);
             }
             attributes.put("id", JwtUtil.getUserIdFromToken(token));
             attributes.put("authToken", token);
@@ -72,6 +73,11 @@ public class WebSocketInterceptor extends HttpSessionHandshakeInterceptor {
         }
         attributes.put("type", type);
         return true;
+    }
+
+    private boolean forbidden(ServerHttpResponse response) {
+        response.setStatusCode(HttpStatus.FORBIDDEN);
+        return false;
     }
 
     private boolean flag(String value) {

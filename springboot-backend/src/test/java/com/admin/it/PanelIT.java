@@ -843,7 +843,15 @@ class PanelIT {
         WebSocketSession first = monitor(ticket, new TextWebSocketHandler());
         try {
             assertEquals("flit.monitor.v1", first.getAcceptedProtocol());
-            assertThrows(ExecutionException.class, () -> monitor(ticket, new TextWebSocketHandler()));
+            try (var http = java.net.http.HttpClient.newHttpClient()) {
+                var rejected = http.newWebSocketBuilder().connectTimeout(java.time.Duration.ofSeconds(4))
+                        .subprotocols("flit.monitor.v1", ticket)
+                        .buildAsync(URI.create("ws://127.0.0.1:" + port + "/system-info?type=0"),
+                                new java.net.http.WebSocket.Listener() {});
+                var error = assertThrows(ExecutionException.class, () -> rejected.get(5, TimeUnit.SECONDS));
+                var denied = assertInstanceOf(java.net.http.WebSocketHandshakeException.class, error.getCause());
+                assertEquals(403, denied.getResponse().statusCode());
+            }
             assertThrows(ExecutionException.class, () -> new StandardWebSocketClient()
                     .doHandshake(new TextWebSocketHandler(), "ws://127.0.0.1:" + port
                             + "/system-info?type=0&secret=" + token).get(5, TimeUnit.SECONDS));
