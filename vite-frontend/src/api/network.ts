@@ -1,142 +1,102 @@
-import axios, { AxiosResponse } from 'axios';
-import { getPanelAddresses, isWebViewFunc} from '@/utils/panel';
-
+import axios from 'axios';
+import { getPanelAddresses, isWebViewFunc, panelApiBase } from '@/utils/panel';
 
 interface PanelAddress {
-  name: string;
-  address: string;   
+  address: string;
   inx: boolean;
 }
 
-const setPanelAddressesFunc = (newAddress: PanelAddress[]) => {
-  newAddress.forEach(item => {
-    if (item.inx) {
-      baseURL = `${item.address}/api/v1/`;
-      axios.defaults.baseURL = baseURL;
-    }
-  });
-}
-
-function getWebViewPanelAddress() {
-  (window as any).setAddresses = setPanelAddressesFunc
-  getPanelAddresses("setAddresses");
-};
-
-let baseURL: string = '';
-
-export const reinitializeBaseURL = () => {
-  if (isWebViewFunc()) {
-    getWebViewPanelAddress();
-  } else {
-    baseURL = import.meta.env.VITE_API_BASE ? `${import.meta.env.VITE_API_BASE}/api/v1/` : '/api/v1/';
-    axios.defaults.baseURL = baseURL;
-  }
-};
-
-reinitializeBaseURL();
-
-
-interface ApiResponse<T = any> {
+interface ApiResponse<T> {
   code: number;
   msg: string;
   data: T;
 }
 
-// 处理token失效的逻辑
-function handleTokenExpired() {
-  // 清除localStorage中的token
-  window.localStorage.removeItem('token');
-  window.localStorage.removeItem('role_id');
-  window.localStorage.removeItem('name');
-  
-  // 跳转到登录页面
-  if (window.location.pathname !== '/') {
-    window.location.href = '/';
+const ownerKey = 'flit_panel_api';
+const publicRequests = new Set(['/user/login', '/config/get', '/captcha/check', '/captcha/generate', '/captcha/verify']);
+let activeBase = '';
+let requests = new AbortController();
+
+export const panelBase = () => activeBase;
+
+function clearSession() {
+  for (const key of ['token', 'admin', 'role_id', 'name', ownerKey]) localStorage.removeItem(key);
+  for (const key of Object.keys(localStorage)) {
+    if (key.startsWith('vite_config_')) localStorage.removeItem(key);
   }
 }
 
-// 检查响应是否为token失效
-function isTokenExpired(response: ApiResponse) {
-  return response && response.code === 401 && 
-         (response.msg === '未登录或token已过期' || 
-          response.msg === '无效的token或token已过期' ||
-          response.msg === '无法获取用户权限信息');
+function selectPanel(next: string) {
+  const owner = localStorage.getItem(ownerKey);
+  const unbound = !owner && localStorage.getItem('token') &&
+    (isWebViewFunc() || next !== panelApiBase(window.location.origin));
+  if (unbound || (owner && owner !== next) || (activeBase && activeBase !== next)) clearSession();
+  if (next === activeBase) return;
+  requests.abort();
+  requests = new AbortController();
+  activeBase = next;
 }
 
-const Network = {
-  get: function<T = any>(path: string = '', data: any = {}): Promise<ApiResponse<T>> {
-    return new Promise(function(resolve) {
-      // 如果baseURL是默认值且是WebView环境，说明没有设置面板地址
-      if (baseURL === '') {
-        resolve({"code": -1, "msg": " - 请先设置面板地址", "data": null as T});
-        return;
-      }
-
-      axios.get(path, {
-        params: data,
-        timeout: 30000,
-        headers: {
-          "Authorization": window.localStorage.getItem('token')
-        }
-      })
-        .then(function(response: AxiosResponse<ApiResponse<T>>) {
-          // 检查是否token失效
-          if (isTokenExpired(response.data)) {
-            handleTokenExpired();
-            resolve(response.data);
-            return;
-          }
-          resolve(response.data);
-        })
-                 .catch(function(error: any) {
-           // 检查是否是401错误（token失效）
-           if (error.response && error.response.status === 401) {
-             handleTokenExpired();
-             resolve({code: 401, msg: "登录已过期", data: null as T});
-             return;
-           }
-           
-           resolve({"code": -1, "msg": error.message || "网络请求失败", "data": null as T});
-         });
-    });
-  },
-
-  post: function<T = any>(path: string = '', data: any = {}): Promise<ApiResponse<T>> {
-    return new Promise(function(resolve) {
-      // 如果baseURL是默认值且是WebView环境，说明没有设置面板地址
-      if (baseURL === '') {
-        resolve({"code": -1, "msg": " - 请先设置面板地址", "data": null as T});
-        return;
-      }
-
-      axios.post(path, data, {
-        timeout: 30000,
-        headers: {
-          "Authorization": window.localStorage.getItem('token'),
-          "Content-Type": "application/json"
-        }
-      })
-        .then(function(response: AxiosResponse<ApiResponse<T>>) {
-          // 检查是否token失效
-          if (isTokenExpired(response.data)) {
-            handleTokenExpired();
-            resolve(response.data);
-            return;
-          }
-          resolve(response.data);
-        })
-                 .catch(function(error: any) {
-           // 检查是否是401错误（token失效）
-           if (error.response && error.response.status === 401) {
-             handleTokenExpired();
-             resolve({code: 401, msg: "登录已过期", data: null as T});
-             return;
-           }
-           
-           resolve({"code": -1, "msg": error.message || "网络请求失败", "data": null as T});
-         });
-    });
+export function reinitializeBaseURL() {
+  if (!isWebViewFunc()) {
+    selectPanel(panelApiBase(import.meta.env.VITE_API_BASE || window.location.origin));
+    return;
   }
-};
+  if (activeBase) selectPanel('');
+  (window as any).setAddresses = (addresses: PanelAddress[]) => {
+    const selected = Array.isArray(addresses) ? addresses.filter(item => item?.inx) : [];
+    selectPanel(selected.length === 1 ? panelApiBase(selected[0].address) : '');
+  };
+  getPanelAddresses('setAddresses');
+}
 
-export default Network; 
+reinitializeBaseURL();
+
+function expired() {
+  clearSession();
+  if (window.location.pathname !== '/') window.location.replace('/');
+}
+
+async function post<T = any>(path: string, data: unknown = {}): Promise<ApiResponse<T>> {
+  const base = activeBase;
+  const signal = requests.signal;
+  const failure = (msg: string, code = -1) => ({ code, msg, data: null as T });
+  if (!base) return failure('请设置 HTTPS 面板地址，HTTP 仅支持本机回环地址');
+  const owner = localStorage.getItem(ownerKey);
+  const token = localStorage.getItem('token');
+  const bound = owner === base || (!owner && !isWebViewFunc() && base === panelApiBase(window.location.origin));
+  const authorized = token && bound && !publicRequests.has(path);
+  const changed = () => signal.aborted || (authorized && localStorage.getItem('token') !== token);
+  try {
+    const response = await axios.post<ApiResponse<T>>(path, data, {
+      baseURL: base,
+      timeout: 30000,
+      signal,
+      headers: authorized ? { Authorization: token } : {}
+    });
+    if (changed()) return failure('面板或会话已切换');
+    const result = response.data;
+    if (authorized && result.code === 401) expired();
+    return result;
+  } catch (error) {
+    if (changed()) return failure('面板或会话已切换');
+    if (authorized && axios.isAxiosError(error) && error.response?.status === 401) {
+      expired();
+      return failure('登录已过期', 401);
+    }
+    return failure('无法访问面板，请检查网络与可信来源设置');
+  }
+}
+
+export function saveLogin(base: string, user: { token: string; name: string; role_id: number }) {
+  if (!base || base !== activeBase) return false;
+  localStorage.removeItem('token');
+  localStorage.setItem(ownerKey, base);
+  localStorage.setItem('role_id', String(user.role_id));
+  localStorage.setItem('name', user.name);
+  localStorage.setItem('admin', String(user.role_id === 0));
+  localStorage.setItem('token', user.token);
+  return true;
+}
+
+export default { post };

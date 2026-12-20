@@ -4,7 +4,7 @@ import { Card, CardBody, CardHeader } from "@heroui/card";
 import { useState, useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import toast from 'react-hot-toast';
-import axios from 'axios';
+import { panelBase, saveLogin } from '@/api/network';
 import { isWebViewFunc } from '@/utils/panel';
 import { siteConfig } from '@/config/site';
 import { title } from "@/components/primitives";
@@ -108,9 +108,14 @@ export default function IndexPage() {
         tacInstanceRef.current = null;
       }
 
-      // 使用axios的baseURL，确保在WebView中使用正确的面板地址
-      const baseURL = axios.defaults.baseURL || (import.meta.env.VITE_API_BASE ? `${import.meta.env.VITE_API_BASE}/api/v1/` : '/api/v1/');
-      
+      const baseURL = panelBase();
+      if (!baseURL) {
+        setLoading(false);
+        setShowCaptcha(false);
+        toast.error('请先设置安全的面板地址');
+        return;
+      }
+
       const config: CaptchaConfig = {
         requestCaptchaDataUrl: `${baseURL}captcha/generate`,
         validCaptchaUrl: `${baseURL}captcha/verify`, 
@@ -118,6 +123,7 @@ export default function IndexPage() {
         validSuccess: (res: any, _: any, tac: any) => {
           
 
+          if (baseURL !== panelBase()) { tac.destroyWindow(); setShowCaptcha(false); setLoading(false); return; }
           form.captchaId = res.data.validToken
 
           setShowCaptcha(false);
@@ -174,6 +180,7 @@ export default function IndexPage() {
         captchaId: form.captchaId,
       };
 
+      const base = panelBase();
       const response = await login(loginData);
       
       if (response.code !== 0) {
@@ -181,22 +188,15 @@ export default function IndexPage() {
         return;
       }
 
-      // 检查是否需要强制修改密码
+      if (!saveLogin(base, response.data)) {
+        toast.error('面板已切换，请重新登录');
+        return;
+      }
       if (response.data.requirePasswordChange) {
-        localStorage.setItem('token', response.data.token);
-        localStorage.setItem("role_id", response.data.role_id.toString());
-        localStorage.setItem("name", response.data.name);
-        localStorage.setItem("admin", (response.data.role_id === 0).toString());
         toast.success('检测到默认密码，即将跳转到修改密码页面');
         navigate("/change-password");
         return;
       }
-
-      // 保存登录信息
-      localStorage.setItem('token', response.data.token);
-      localStorage.setItem("role_id", response.data.role_id.toString());
-      localStorage.setItem("name", response.data.name);
-      localStorage.setItem("admin", (response.data.role_id === 0).toString());
 
       // 登录成功
       toast.success('登录成功');
