@@ -99,7 +99,7 @@ backup() {
     local name
     name="database_backup_$(date -u +%Y%m%d_%H%M%S).sql"
     [[ ! -e "$name" ]] || fail "同名备份已存在"
-    compose exec -T mysql sh -ec 'export MYSQL_PWD="$MYSQL_PASSWORD"; exec mysqldump --single-transaction --no-tablespaces --triggers -u"$MYSQL_USER" "$MYSQL_DATABASE"' > "$stage/backup.sql"
+    compose exec -T mysql sh -ec 'export MYSQL_PWD="$MYSQL_PASSWORD"; exec mysqldump --single-transaction --set-gtid-purged=OFF --no-tablespaces --triggers --hex-blob --default-character-set=utf8mb4 -u"$MYSQL_USER" "$MYSQL_DATABASE"' > "$stage/backup.sql"
     grep -q 'CREATE TABLE' "$stage/backup.sql" || fail "导出结果没有表结构"
     mv -- "$stage/backup.sql" "$name"
     echo "已导出 $name。另请备份 .env 和 flit_agent_pki 卷，SQL 不包含节点 CA"
