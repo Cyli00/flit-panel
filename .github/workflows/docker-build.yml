@@ -50,6 +50,7 @@ jobs:
           bash -n install.sh
           bash -n panel_install.sh
           bash -n mysql_upgrade.sh
+          bash -n springboot-backend/healthcheck.sh
           for file in docker-compose-v{4,6}.yml; do docker compose -f "$file" config --quiet; done
       - name: Rehearse offline database restore
         run: |
@@ -75,7 +76,7 @@ jobs:
       - name: Check backend against isolated MySQL with verified TLS
         env:
           DB_IMAGE: mysql:8.4.13.1@sha256:2eefa37102820b382a2655dd5f0d3c237dc9e7101881cf8606f0552b134676ac
-          BUILD_IMAGE: maven:3.10.3-eclipse-temurin-21@sha256:f730a52ec8fe6a7d1de467e7e06f5dc002691ef6c631ef6b7fb166f56b6e1ba2
+          BUILD_IMAGE: maven:3.10.3-eclipse-temurin-25@sha256:76d19431f9ac48f100fc7b0ba10590c643816dfbe302edc8edeca954c4772cbd
           FLIT_IT_DB_URL: jdbc:mysql://mysql:3306/flit_test?sslMode=VERIFY_IDENTITY&trustCertificateKeyStoreUrl=file:/app/db-tls/ca.p12&trustCertificateKeyStoreType=PKCS12&trustCertificateKeyStorePassword=changeit&fallbackToSystemTrustStore=false&allowPublicKeyRetrieval=false&allowLoadLocalInfile=false&connectTimeout=5000&socketTimeout=30000&serverTimezone=Asia/Shanghai
           FLIT_IT_DB_USER: tester
           FLIT_AGENT_BIN: ${{ runner.temp }}/agents

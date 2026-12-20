@@ -74,7 +74,7 @@ services:
     networks:
       - gost-network
     healthcheck:
-      test: ["CMD", "sh", "-c", "curl --fail --silent --max-time 5 http://127.0.0.1:6365/flow/test >/dev/null"]
+      test: ["CMD", "bash", "/app/healthcheck.sh"]
       interval: 30s
       timeout: 10s
       retries: 5
