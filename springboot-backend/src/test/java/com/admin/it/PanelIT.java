@@ -3,6 +3,7 @@ package com.admin.it;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import com.admin.common.task.ResetFlowAsync;
 import com.admin.common.utils.JwtUtil;
 import com.admin.common.utils.PasswordUtil;
 import com.admin.entity.User;
@@ -104,6 +105,8 @@ class PanelIT {
     UserMapper userMapper;
     @Autowired
     DataSource dataSource;
+    @Autowired
+    ResetFlowAsync expiry;
 
     FakeGostNode node;
     long nodeId;
@@ -490,6 +493,47 @@ class PanelIT {
     }
 
     // ---------------------------------------------------------------- 审查补测：日志与 WebSocket
+
+    @Test
+    void expiredAccountRetriesWhenOneProtocolIsMissing() {
+        long tunnel = tunnel("partial");
+        long user = user("expired", "x", 100, 120);
+        long grant = userTunnel(user, tunnel, 100, 110);
+        long forward = forward(user, tunnel, 10001);
+        String name = forward + "_" + user + "_" + grant;
+        jdbc.update("UPDATE `user` SET exp_time=1 WHERE id=?", user);
+        node.failAll("PauseService", "service " + name + "_tcp not found");
+        expiry.user();
+        assertEquals(0, jdbc.queryForObject("SELECT status FROM `user` WHERE id=?", Integer.class, user));
+        assertEquals(1, jdbc.queryForObject("SELECT status FROM forward WHERE id=?", Integer.class, forward));
+        assertTrue(node.commands().stream().anyMatch(c -> "PauseService".equals(c.type)
+                && List.of(name + "_udp").equals(c.data.getJSONArray("services"))));
+        node.failAll("PauseService", "OK");
+        expiry.user();
+        assertEquals(0, jdbc.queryForObject("SELECT status FROM forward WHERE id=?", Integer.class, forward));
+        assertEquals(120L, jdbc.queryForObject("SELECT in_flow FROM `user` WHERE id=?", Long.class, user));
+    }
+
+    @Test
+    void expiredGrantWaitsForExitConfirmationAndLeavesOtherTunnelsAlone() {
+        long tunnel = tunnel("expired");
+        long other = tunnel("valid");
+        long user = user("expiry-check", "x", 100, 20);
+        long grant = userTunnel(user, tunnel, 100, 10);
+        userTunnel(user, other, 100, 0);
+        long first = forward(user, tunnel, 10001);
+        long second = forward(user, other, 10002);
+        jdbc.update("UPDATE tunnel SET type=2, out_node_id=? WHERE id=?", nodeId+999, tunnel);
+        jdbc.update("UPDATE user_tunnel SET exp_time=1 WHERE id=?", grant);
+        expiry.userTunnel();
+        assertEquals(0, jdbc.queryForObject("SELECT status FROM user_tunnel WHERE id=?", Integer.class, grant));
+        assertEquals(1, jdbc.queryForObject("SELECT status FROM forward WHERE id=?", Integer.class, first));
+        jdbc.update("UPDATE tunnel SET out_node_id=? WHERE id=?", nodeId, tunnel);
+        uploadFlow(first + "_" + user + "_" + grant);
+        assertTrue(pausedServices().contains(first + "_" + user + "_" + grant + "_tls"));
+        assertEquals(0, jdbc.queryForObject("SELECT status FROM forward WHERE id=?", Integer.class, first));
+        assertEquals(1, jdbc.queryForObject("SELECT status FROM forward WHERE id=?", Integer.class, second));
+    }
 
     @Test
     void panelAndLegacyPortsAreIsolated() {
