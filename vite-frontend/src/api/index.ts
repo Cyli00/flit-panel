@@ -1,6 +1,4 @@
-import axios from "axios";
-
-import Network from "./network";
+import Network, { panelBase } from "./network";
 
 export interface SubscriptionStatus {
   active: boolean;
@@ -12,7 +10,7 @@ export const manageSubscription = (action: "status" | "issue" | "revoke", revisi
   Network.post<SubscriptionStatus>("/user/subscription", { action, revision });
 
 export const subscriptionEndpoint = () =>
-  new URL(axios.getUri({ url: "/open_api/sub_store" }), window.location.href).href;
+  panelBase() ? new URL("open_api/sub_store", panelBase()).href : "";
 
 // 登陆相关接口
 export interface LoginData {

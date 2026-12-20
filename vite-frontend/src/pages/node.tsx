@@ -10,7 +10,7 @@ import { Spinner } from "@heroui/spinner";
 import { Alert } from "@heroui/alert";
 import { Progress } from "@heroui/progress";
 import toast from 'react-hot-toast';
-import axios from 'axios';
+import { panelBase } from '@/api/network';
 
 
 import { 
@@ -147,11 +147,13 @@ export default function NodePage() {
     
     const generation = ++socketGeneration.current;
     try {
-      const base = new URL(axios.defaults.baseURL || '/api/v1/', window.location.href);
+      const address = panelBase();
+      if (!address) { attemptReconnect(); return; }
+      const base = new URL(address);
       const wsUrl = new URL('../../system-info?type=0', base);
       wsUrl.protocol = base.protocol === 'https:' ? 'wss:' : 'ws:';
       const ticket = await getMonitorTicket();
-      if (generation !== socketGeneration.current) return;
+      if (generation !== socketGeneration.current || address !== panelBase()) return;
       if (ticket.code !== 0 || !ticket.data) {
         if (ticket.code !== 401 && ticket.code !== 403) attemptReconnect();
         return;

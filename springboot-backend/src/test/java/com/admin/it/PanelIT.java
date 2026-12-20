@@ -94,6 +94,7 @@ class PanelIT {
         r.add("agent.legacy-until", () -> java.time.Instant.now().plusSeconds(600).toString());
         r.add("agent.pki-dir", () -> System.getProperty("java.io.tmpdir") + "/flit-test-" + TLS_PORT);
         r.add("jwt-secret", () -> "integration-test-jwt-secret");
+        r.add("ws-allowed-origins", () -> "https://admin.example.test");
         r.add("ws-token-recheck-ms", () -> "0");
         r.add("ws-session-sweep-ms", () -> "500");
         r.add("log-dir", () -> env("FLIT_IT_LOG_DIR", System.getProperty("java.io.tmpdir") + "/flit-it-logs"));
@@ -893,6 +894,43 @@ class PanelIT {
         headers.setSecWebSocketProtocol(List.of("flit.monitor.v1", ticket));
         return new StandardWebSocketClient().doHandshake(handler, headers,
                 URI.create("ws://127.0.0.1:" + port + "/system-info?type=0")).get(5, TimeUnit.SECONDS);
+    }
+
+    @Test
+    void panelApiRequiresAnExplicitCrossOriginAndKeepsSettingsPrivate() throws Exception {
+        String trusted = "https://admin.example.test";
+        String base = "http://127.0.0.1:" + port;
+        try (var client = java.net.http.HttpClient.newBuilder()
+                .version(java.net.http.HttpClient.Version.HTTP_1_1)
+                .connectTimeout(java.time.Duration.ofSeconds(3)).build()) {
+            for (String origin : List.of(base, trusted, trusted + ".invalid", "null")) {
+                boolean allowed = origin.equals(base) || origin.equals(trusted);
+                for (boolean preflight : List.of(false, true)) {
+                    var request = java.net.http.HttpRequest.newBuilder(URI.create(base + "/api/v1/node/list"))
+                            .timeout(java.time.Duration.ofSeconds(5)).header("Origin", origin);
+                    if (preflight) {
+                        request.header("Access-Control-Request-Method", "POST")
+                                .header("Access-Control-Request-Headers", "authorization, content-type")
+                                .method("OPTIONS", java.net.http.HttpRequest.BodyPublishers.noBody());
+                    } else {
+                        request.header("Authorization", adminToken()).header("Content-Type", "application/json")
+                                .POST(java.net.http.HttpRequest.BodyPublishers.ofString("{}"));
+                    }
+                    var reply = client.send(request.build(), java.net.http.HttpResponse.BodyHandlers.ofString());
+                    assertEquals(allowed ? 200 : 403, reply.statusCode(), origin);
+                    String permitted = reply.headers().firstValue("Access-Control-Allow-Origin").orElse(null);
+                    if (origin.equals(trusted)) assertEquals(origin, permitted);
+                    if (!allowed) assertNull(permitted);
+                    if (allowed && !preflight) assertEquals(0, JSON.parseObject(reply.body()).getIntValue("code"));
+                }
+            }
+        }
+        assertEquals(0, post("/api/v1/config/get", null, Map.of("name", "app_name")).getIntValue("code"));
+        assertEquals(403, post("/api/v1/config/get", null, Map.of("name", "ip")).getIntValue("code"));
+        user("settings-reader", md5("Passw0rd!"), 100, 0);
+        String viewer = login("settings-reader", "Passw0rd!");
+        assertEquals(403, post("/api/v1/config/list", viewer, "{}").getIntValue("code"));
+        assertEquals(0, post("/api/v1/config/list", adminToken(), "{}").getIntValue("code"));
     }
 
     @Test
