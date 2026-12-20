@@ -22,20 +22,6 @@ jobs:
   verify:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    services:
-      mysql:
-        image: mysql:5.7.44
-        env:
-          MYSQL_RANDOM_ROOT_PASSWORD: 'yes'
-          MYSQL_DATABASE: flit_test
-          MYSQL_USER: tester
-          MYSQL_PASSWORD: test-only
-        ports:
-          - 3306/tcp
-        options: >-
-          --health-cmd="mysqladmin ping --silent"
-          --health-interval=5s --health-timeout=3s --health-retries=20
-          --ulimit nofile=8192:8192
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -57,6 +43,7 @@ jobs:
           DB_NAME: flit_test
           DB_USER: tester
           DB_PASSWORD: test-only
+          DB_ROOT_PASSWORD: test-only-root
           JWT_SECRET: test-only
           FRONTEND_PORT: 6366
         run: |
@@ -85,25 +72,55 @@ jobs:
           git diff --exit-code -- go.mod go.sum x/go.mod x/go.sum
           go build -mod=readonly -o "$RUNNER_TEMP/agents/new-gost" .
           GOOS=linux GOARCH=arm64 go build -mod=readonly -trimpath -o "$RUNNER_TEMP/agents/gost-arm64" .
-      - name: Check backend against disposable MySQL
+      - name: Check backend against isolated MySQL with verified TLS
         env:
-          MYSQL_CONTAINER: ${{ job.services.mysql.id }}
-          FLIT_IT_DB_URL: jdbc:mysql://127.0.0.1:${{ job.services.mysql.ports['3306'] }}/flit_test?useSSL=false&serverTimezone=Asia/Shanghai
+          DB_IMAGE: mysql:8.4.13.1@sha256:2eefa37102820b382a2655dd5f0d3c237dc9e7101881cf8606f0552b134676ac
+          BUILD_IMAGE: maven:3.10.3-eclipse-temurin-21@sha256:f730a52ec8fe6a7d1de467e7e06f5dc002691ef6c631ef6b7fb166f56b6e1ba2
+          FLIT_IT_DB_URL: jdbc:mysql://mysql:3306/flit_test?sslMode=VERIFY_IDENTITY&trustCertificateKeyStoreUrl=file:/app/db-tls/ca.p12&trustCertificateKeyStoreType=PKCS12&trustCertificateKeyStorePassword=changeit&fallbackToSystemTrustStore=false&allowPublicKeyRetrieval=false&allowLoadLocalInfile=false&connectTimeout=5000&socketTimeout=30000&serverTimezone=Asia/Shanghai
           FLIT_IT_DB_USER: tester
-          FLIT_IT_DB_PASSWORD: test-only
           FLIT_AGENT_BIN: ${{ runner.temp }}/agents
         run: |
-          query() { docker exec -i -e MYSQL_PWD="$FLIT_IT_DB_PASSWORD" "$MYSQL_CONTAINER" mysql -utester flit_test; }
-          git show 9b5ccdb1f428454695bd81c034324aaa58eb91b8:gost.sql | query
-          for run in 1 2; do
-            for sql in doc/migrations/*.sql; do query < "$sql"; done
+          set -euo pipefail
+          net=flit-ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}
+          db=$net-mysql
+          stage=$(mktemp -d "$RUNNER_TEMP/flit-ci.XXXXXXXX")
+          tls=$stage/.flit-db-tls
+          FLIT_IT_DB_PASSWORD=$(openssl rand -hex 20)
+          MYSQL_ROOT_PASSWORD=$(openssl rand -hex 20)
+          export FLIT_IT_DB_PASSWORD MYSQL_ROOT_PASSWORD
+          (cd "$stage" && bash "$GITHUB_WORKSPACE/panel_install.sh" --init-db-tls)
+          mkdir -p "$stage/cache"
+          build() {
+            docker run --rm --cpus=1.6 --memory=1500m --pids-limit=260 --cap-drop ALL --user "$(id -u):$(id -g)" \
+              -e MAVEN_USER_HOME=/m2 -e MAVEN_CONFIG=/m2 -e MAVEN_OPTS=-Duser.home=/tmp \
+              -v "$stage/cache:/m2" -v "$PWD/springboot-backend:/app" -w /app "$@"
+          }
+          build "$BUILD_IMAGE" timeout 900 ./mvnw -B -ntp -Dmaven.repo.local=/m2 verify -Dtest='PasswordUtilTest,LogAspectMaskTest'
+          docker network create --internal "$net"
+          cleanup() {
+            docker stop -t 15 "$db" >/dev/null || true
+            docker network rm "$net" >/dev/null || true
+          }
+          trap cleanup EXIT
+          docker run -d --rm --cpus=0.8 --memory=896m --pids-limit=180 --tmpfs /var/lib/mysql:rw,size=384m --name "$db" --network "$net" --network-alias mysql --ulimit nofile=8192:8192 \
+            -e MYSQL_ROOT_PASSWORD -e MYSQL_ROOT_HOST=localhost -e MYSQL_DATABASE=flit_test \
+            -e MYSQL_USER="$FLIT_IT_DB_USER" -e MYSQL_PASSWORD="$FLIT_IT_DB_PASSWORD" \
+            -v "$tls/server:/etc/flit-db:ro" -v "$tls/app-grants.sh:/docker-entrypoint-initdb.d/20-grants.sh:ro" \
+            -v "$PWD/gost.sql:/docker-entrypoint-initdb.d/10-panel.sql:ro" "$DB_IMAGE" --require-secure-transport=ON \
+            --ssl-ca=/etc/flit-db/ca.crt --ssl-cert=/etc/flit-db/server.crt --ssl-key=/etc/flit-db/server.key
+          for attempt in {1..60}; do
+            if docker exec "$db" sh -ec 'MYSQL_PWD="$MYSQL_PASSWORD" mysql -hmysql -utester --ssl-mode=VERIFY_IDENTITY --ssl-ca=/etc/flit-db/ca.crt flit_test -e "SELECT batch FROM flow_receipt LIMIT 0"' 2>/dev/null; then break; fi
+            if [[ $attempt == 60 ]]; then exit 1; fi
+            sleep 2
           done
-          docker run --rm --network host --user "$(id -u):$(id -g)" \
-            -e FLIT_IT_DB_URL -e FLIT_IT_DB_USER -e FLIT_IT_DB_PASSWORD -e FLIT_AGENT_BIN=/agents \
-            -e MAVEN_USER_HOME=/tmp/.m2 -e MAVEN_CONFIG=/tmp/.m2 -e MAVEN_OPTS=-Duser.home=/tmp \
-            -v "$FLIT_AGENT_BIN:/agents:ro" -v "$PWD/springboot-backend:/app" -w /app \
-            maven:3.10.3-eclipse-temurin-21@sha256:f730a52ec8fe6a7d1de467e7e06f5dc002691ef6c631ef6b7fb166f56b6e1ba2 \
-            timeout 900 ./mvnw -B -ntp verify -Dtest='PasswordUtilTest,LogAspectMaskTest,PanelIT'
+          for _ in 1 2; do
+            for sql in doc/migrations/*.sql; do
+              docker exec -i "$db" sh -ec 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot flit_test' < "$sql"
+            done
+          done
+          build --network "$net" -e FLIT_IT_DB_URL -e FLIT_IT_DB_USER -e FLIT_IT_DB_PASSWORD -e FLIT_AGENT_BIN=/agents \
+            -v "$FLIT_AGENT_BIN:/agents:ro" -v "$tls/client:/app/db-tls:ro" \
+            "$BUILD_IMAGE" timeout 600 ./mvnw -B -ntp -o -Dmaven.repo.local=/m2 verify -Dtest=PanelIT
       - name: Check frontend
         working-directory: vite-frontend
         run: |
@@ -168,7 +185,7 @@ jobs:
             [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
             sed -i "s|$image:dev|$image@$digest|g" dist/*.yml
           done
-          (cd dist && sha256sum gost-* *.sh *.yml *.sql >SHA256SUMS)
+          (cd dist && sha256sum -- gost-* *.sh *.yml *.sql >SHA256SUMS)
       - name: Publish verified release
         run: |
           gh release create "$VERSION" --target "$GITHUB_SHA" --title "Flit Panel $VERSION" --generate-notes --draft dist/*
