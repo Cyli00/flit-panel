@@ -732,9 +732,18 @@ class PanelIT {
             LiveAgent second = entryFirst ? exit : entry;
             long firstId = entryFirst ? in : out;
             long secondId = entryFirst ? out : in;
+            Long forwardId = jdbc.queryForObject("SELECT id FROM forward WHERE tunnel_id=?", Long.class, t);
+            int exitPort = jdbc.queryForObject("SELECT out_port FROM forward WHERE id=?", Integer.class, forwardId);
+            assertEquals(0, post("/api/v1/forward/pause", adminToken(), Map.of("id", forwardId)).getIntValue("code"));
             first.migrate(invitation(firstId));
             online(firstId, first, "1.3.0");
             first.check(true);
+            LiveAgent.assertPortClosed(18000);
+            LiveAgent.assertPortClosed(exitPort);
+            try (var udpProbe = new java.net.DatagramSocket(18000)) {
+                assertEquals(18000, udpProbe.getLocalPort());
+            }
+            assertEquals(0, post("/api/v1/forward/resume", adminToken(), Map.of("id", forwardId)).getIntValue("code"));
             LiveAgent.tcpRoundTrip(18000, echo);
             LiveAgent.udpRoundTrip(18000, udp);
             second.migrate(invitation(secondId));
@@ -743,7 +752,6 @@ class PanelIT {
             LiveAgent.udpRoundTrip(18000, udp);
             String old = "http://127.0.0.1:" + LEGACY_PORT + "/flow/config?secret=" + inSecret;
             assertEquals(403, rest.postForEntity(old, "{}", String.class).getStatusCodeValue());
-            Long forwardId = jdbc.queryForObject("SELECT id FROM forward WHERE tunnel_id=?", Long.class, t);
             for (int attempt = 0; attempt < 60 && jdbc.queryForObject(
                     "SELECT COUNT(*) FROM flow_receipt WHERE forward_id=?", Integer.class, forwardId) < 2; attempt++) {
                 Thread.sleep(200);
