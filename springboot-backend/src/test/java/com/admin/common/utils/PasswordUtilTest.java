@@ -51,9 +51,12 @@ class PasswordUtilTest {
 
     @Test
     void plainBcryptFromEarlierBuildsRejectsLongInputsAndIsUpgraded() {
-        String base = String.join("", Collections.nCopies(10, "abcdefgh"));
-        String plain = BCrypt.hashpw(base, BCrypt.gensalt(4));
-        assertFalse(PasswordUtil.matches(base, plain), "超过 72 字节无法可靠校验，直接拒绝");
+        for (String boundary : new String[]{"abcdefgh".repeat(9), "密".repeat(24)}) {
+            String plain = BCrypt.hashpw(boundary, BCrypt.gensalt(4));
+            assertTrue(PasswordUtil.matches(boundary, plain));
+            assertFalse(PasswordUtil.matches(boundary + "x", plain));
+            assertFalse(PasswordUtil.matches(boundary + "密", plain));
+        }
         String shortPlain = BCrypt.hashpw("short-pass", BCrypt.gensalt(4));
         assertTrue(PasswordUtil.matches("short-pass", shortPlain));
         assertTrue(PasswordUtil.needsUpgrade(shortPlain));

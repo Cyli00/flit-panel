@@ -12,6 +12,7 @@
 4. 单独安排数据库窗口。预先进行版本兼容检查和完整恢复演练。正式导出前停止新业务写入并排空上报，停止面板写入后用 `bash panel_install.sh --backup` 备份。用 `bash mysql_upgrade.sh 备份.sql` 在 amd64 主机按 5.7、8.0、8.4 顺序验证标准库，留足磁盘空间。恢复包包含敏感数据。
 5. 在原部署目录用 8.4 版本的 `bash panel_install.sh --stage-mysql84 恢复包目录` 生成 `mysql84-deploy`。核对配置、原节点 CA 和数据卷。旧服务停止并保留原卷后，在新目录先执行 `docker compose up -d --wait mysql`。核对 `84.stats`、账号和权限后才启动其余服务。禁止将 5.7 卷挂给 8.4。恢复写入前可停止新服务并使用旧目录和原卷回退，已有新写入时先对账并回放增量。
 6. 数据库证书有效期两年，剩余 60 天内可用 `bash panel_install.sh --renew-db-tls` 续签，并在 MySQL 中执行 `ALTER INSTANCE RELOAD TLS`。保留原 CA。完成数据库观察后再单独升级 Spring Boot。
+7. 单独切换到 Spring Boot 3.5.16，数据库和证书保持不变。检查登录、验证码、管理 WebSocket、流量上报、两端隧道和异常响应。回退时用同一数据库版本和同一节点 CA 的前一版镜像。
 
 ## 密码哈希（password-hash-upgrade / PASSWORD_HASH_UPGRADE）
 
@@ -24,5 +25,5 @@
 
 ## 其他配置
 
-- `JWT_EXPIRE_DAYS`：token 有效期（天），默认 7。两份 docker-compose 已传入。
-- `ws-token-recheck-ms`：管理端 WebSocket 连接复查 token 的间隔，默认 30000；用户被停用或改密后最迟这么久断开。
+- `JWT_EXPIRE_DAYS` 默认 7 天，两份 Compose 均已传入。
+- `ws-token-recheck-ms` 控制有消息时的令牌复查间隔，默认 30000 毫秒。`ws-session-sweep-ms` 独立控制空闲连接的定期复查，默认同为 30000 毫秒。

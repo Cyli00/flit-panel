@@ -11,7 +11,7 @@
         <java.version>21</java.version>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
-        <spring-boot.version>2.7.18</spring-boot.version>
+        <spring-boot.version>3.5.16</spring-boot.version>
         <mybatis-plus.version>3.5.19</mybatis-plus.version>
         <maven.compiler.release>${java.version}</maven.compiler.release>
         <lombok.version>1.18.48</lombok.version>
@@ -47,7 +47,7 @@
 
         <dependency>
             <groupId>com.baomidou</groupId>
-            <artifactId>mybatis-plus-boot-starter</artifactId>
+            <artifactId>mybatis-plus-spring-boot3-starter</artifactId>
             <version>${mybatis-plus.version}</version>
         </dependency>
 
