@@ -39,6 +39,7 @@ public class FakeGostNode extends TextWebSocketHandler {
     private final AESCrypto crypto;
     private final List<Command> commands = new CopyOnWriteArrayList<>();
     private WebSocketSession session;
+    private final CountDownLatch acknowledged = new CountDownLatch(1);
     private final Map<String, Long> delayNext = new ConcurrentHashMap<>();
     private final Map<String, CountDownLatch> delayedArrived = new ConcurrentHashMap<>();
     private final Map<String, String> failWith = new ConcurrentHashMap<>();
@@ -77,8 +78,10 @@ public class FakeGostNode extends TextWebSocketHandler {
         String url = "ws://127.0.0.1:" + port + "/system-info?type=1&secret=" + secret
                 + "&version=test&http=0&tls=0&socks=0";
         session = new StandardWebSocketClient().doHandshake(this, url).get(10, TimeUnit.SECONDS);
-        // 等面板把会话登记到 nodeSessions
-        Thread.sleep(500);
+        sendRaw("{\"memory_usage\":0}");
+        if (!acknowledged.await(5, TimeUnit.SECONDS)) {
+            throw new IllegalStateException("未收到面板的心跳响应");
+        }
     }
 
     public void close() throws Exception {
@@ -105,6 +108,7 @@ public class FakeGostNode extends TextWebSocketHandler {
         }
         String requestId = json.getString("requestId");
         if (requestId == null) {
+            if ("call".equals(json.getString("type"))) acknowledged.countDown();
             return;
         }
         String type = json.getString("type");

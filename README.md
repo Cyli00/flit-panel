@@ -22,28 +22,13 @@
 
 
 ## 部署流程
----
-### Docker Compose部署
-#### 快速部署
-面板端(稳定版)：
-```bash
-curl -L https://raw.githubusercontent.com/bqlpfy/flux-panel/refs/heads/main/panel_install.sh -o panel_install.sh && chmod +x panel_install.sh && ./panel_install.sh
-```
-节点端(稳定版)：
-```bash
-curl -L https://raw.githubusercontent.com/bqlpfy/flux-panel/refs/heads/main/install.sh -o install.sh && chmod +x install.sh && ./install.sh
 
-```
+从 [Cyli00/flit-panel 的正式版本](https://github.com/Cyli00/flit-panel/releases) 取得同一版本的脚本、清单和部署资产，核对校验值。正式版本尚未发布时不能直接运行面板生成的在线安装命令。
 
-面板端(开发版)：
-```bash
-curl -L https://raw.githubusercontent.com/bqlpfy/flux-panel/refs/heads/beta/panel_install.sh -o panel_install.sh && chmod +x panel_install.sh && ./panel_install.sh
-```
-节点端(开发版)：
-```bash
-curl -L https://raw.githubusercontent.com/bqlpfy/flux-panel/refs/heads/beta/install.sh -o install.sh && chmod +x install.sh && ./install.sh
-
-```
+- 全新安装在空目录运行 `bash panel_install.sh --install`。使用 SSH 本地转发或 HTTPS 反代访问面板，反代时设置 `WS_ALLOWED_ORIGINS`。保管好 `.env`、数据库备份、`.flit-db-tls` 和 `flit_agent_pki` 卷。
+- 升级已有面板请先读 [升级顺序与回退](doc/TESTING.md)。普通更新命令不会升级 MySQL 大版本。
+- 将节点接入地址配置为节点可达的主机或 IP 加端口，默认 6367。通过可信渠道登录后，为每个已有节点选择安全迁移，在对应主机执行专属命令。安装时自动校验 CA 指纹。不要分享命令或写入日志。
+- 一端仍旧时保留隧道原协议。两端安全上线后，在维护窗口为该隧道启用双向验证。切换保留端口和暂停状态，已有连接可能中断。授权缓存 30 秒，面板持续离线会阻止新连接。
 
 #### 默认管理员账号
 
