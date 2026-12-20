@@ -5,6 +5,8 @@ umask 077
 dir=/etc/gost
 unit=/etc/systemd/system/gost.service
 release=https://github.com/Cyli00/flit-panel/releases/latest/download
+sha256_amd64=
+sha256_arm64=
 stage=
 rollback=$dir/.migration
 switching=0
@@ -31,18 +33,21 @@ download() {
 }
 
 verify_binary() {
-    local arch name expected
+    local arch name expected pinned
     case "$(uname -m)" in
-        x86_64|amd64) arch=amd64 ;;
-        aarch64|arm64) arch=arm64 ;;
+        x86_64|amd64) arch=amd64; pinned=$sha256_amd64 ;;
+        aarch64|arm64) arch=arm64; pinned=$sha256_arm64 ;;
         *) fail "目前支持 Linux amd64 和 arm64" ;;
     esac
     name=gost-$arch
     printf '[1/4] 获取并校验 %s\n' "$name"
     download SHA256SUMS "$stage/SHA256SUMS"
-    download "$name" "$stage/gost"
     expected=$(awk -v name="$name" '$2==name {print $1}' "$stage/SHA256SUMS")
     [[ $expected =~ ^[a-fA-F0-9]{64}$ ]] || fail "发布清单缺失或包含重复文件"
+    if [[ -n "$pinned" && "$pinned" != "$expected" ]]; then
+        fail "下载清单与面板发布版本不匹配，原服务未改动"
+    fi
+    download "$name" "$stage/gost"
     printf '%s  %s\n' "$expected" "$stage/gost" | sha256sum --check --status || fail "程序校验失败，原服务未改动"
     chmod 755 "$stage/gost"
     timeout 10 "$stage/gost" -V
@@ -53,8 +58,9 @@ check_owner() {
     fragment=$(service_ctl show -p FragmentPath --value gost.service) || fail "无法读取 systemd 服务信息"
     [[ -z "$fragment" || "$fragment" == "$unit" ]] || fail "检测到其他来源的 gost.service，请先核对 $fragment"
     if [[ -f "$unit" ]]; then
-        grep -Fxq "WorkingDirectory=$dir" "$unit" && grep -Fxq "ExecStart=$dir/gost" "$unit" \
-            || fail "现有 gost.service 使用了自定义工作目录或启动命令，保留现场"
+        if ! grep -Fxq "WorkingDirectory=$dir" "$unit" || ! grep -Fxq "ExecStart=$dir/gost" "$unit"; then
+            fail "现有 gost.service 使用了自定义工作目录或启动命令，保留现场"
+        fi
     fi
     for path in "$dir" "$unit" "$dir/gost" "$dir/config.json" "$dir/gost.json" "$rollback"; do
         [[ ! -L "$path" ]] || fail "路径 $path 为符号链接，请先核对"
@@ -104,7 +110,7 @@ restore() {
     if [[ -f "$rollback/started" && "$mode" != --update ]]; then
         local state
         state=$(identity_state "$dir") || {
-            echo "暂时无法确认安全接入状态，保留现场。网络恢复后执行 bash install.sh --recover" >&2
+            echo "暂时无法确认安全接入状态，保留现场。网络恢复后执行 bash /etc/gost/flit-install.sh --recover" >&2
             return 1
         }
         if [[ "$state" == active ]]; then
@@ -144,7 +150,7 @@ finish() {
         restore || echo "恢复未完成，备份仍在 $rollback" >&2
     fi
     if [[ -n "$stage" && "$stage" == "$dir"/.stage.* && -d "$stage" ]]; then
-        rm -f -- "$stage"/{gost,config.json,SHA256SUMS,gost.json}
+        rm -f -- "$stage"/{gost,config.json,SHA256SUMS,gost.json,flit-install.sh}
         rmdir -- "$stage" || true
     fi
     exit "$result"
@@ -171,7 +177,7 @@ snapshot() {
 }
 
 install_agent() {
-    [[ ! -e "$rollback" ]] || fail "存在未完成的安装，请先执行 bash install.sh --recover"
+    [[ ! -e "$rollback" ]] || fail "存在未完成的安装，请先执行 bash /etc/gost/flit-install.sh --recover"
     if [[ -f "$dir/gost" || -f "$unit" || -f "$dir/config.json" ]]; then
         [[ -f "$dir/config.json" && -s "$dir/gost.json" ]] || fail "原配置不完整，已停止以免覆盖"
         echo "检测到已有节点，将保留节点 ID、业务端口和隧道配置。切换时现有连接可能中断"
@@ -182,11 +188,12 @@ install_agent() {
     if [[ "$mode" == --update ]]; then
         [[ -f "$dir/config.json" ]] || fail "首次安装请使用面板的安装命令"
         cp -- "$dir/config.json" "$stage/config.json"
-        [[ $(identity_state "$stage") == active ]] || fail "旧版节点请在面板点击“安全迁移”，使用该节点的专属命令"
+        [[ $(identity_state "$stage") == active ]] || fail "旧版节点请在面板点击「安全迁移」，使用该节点的专属命令"
     else
         local previous=()
         if [[ -f "$dir/config.json" ]]; then previous=(-previous "$dir/config.json"); fi
         (cd "$stage" && timeout 35 ./gost -enroll "${previous[@]}") || fail "注册失败，原服务未改动。请核对节点、接入地址和邀请有效期"
+        if [[ -n "${FLIT_CA_SHA256:-}" ]]; then echo "已验证 CA SHA-256  $FLIT_CA_SHA256"; fi
     fi
     if [[ -s "$dir/gost.json" ]]; then
         cp -- "$dir/gost.json" "$stage/gost.json"
@@ -199,6 +206,8 @@ install_agent() {
         return
     fi
     echo "[3/4] 备份并切换 gost.service"
+    cp -- "${BASH_SOURCE[0]}" "$stage/flit-install.sh"
+    mv -fT -- "$stage/flit-install.sh" "$dir/flit-install.sh"
     snapshot
     if [[ -f "$rollback/running" ]]; then service_ctl stop gost.service; fi
     if [[ -f "$rollback/created-data" ]]; then mv -- "$stage/gost.json" "$dir/gost.json"; fi
@@ -272,7 +281,7 @@ main() {
             read -rp "停止服务并删除程序和管理凭据，保留 gost.json。确认请输入 YES " answer
             [[ "$answer" == YES ]] || return 0
             service_ctl disable --now gost.service
-            rm -f -- "$unit" "$dir/gost" "$dir/config.json"
+            rm -f -- "$unit" "$dir/gost" "$dir/config.json" "$dir/flit-install.sh"
             service_ctl daemon-reload
             echo "已卸载，请在面板吊销旧凭据" ;;
         *) fail "未知操作，请使用 --help" ;;

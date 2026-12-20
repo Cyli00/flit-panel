@@ -171,7 +171,16 @@ jobs:
           done
           cp install.sh panel_install.sh mysql_upgrade.sh docker-compose-v{4,6}.yml gost.sql doc/migrations/*.sql dist/
           sed -i "s|releases/latest/download|releases/download/$VERSION|g" dist/*.sh
-          sed -i "s|FLIT_RELEASE: dev|FLIT_RELEASE: $VERSION|" dist/*.yml
+          for arch in amd64 arm64; do
+            sha=$(sha256sum "dist/gost-$arch" | cut -d " " -f 1)
+            sed -i "s|^sha256_${arch}=$|sha256_$arch=$sha|" dist/install.sh
+            grep -Fxq "sha256_$arch=$sha" dist/install.sh
+          done
+          script_sha=$(sha256sum dist/install.sh | cut -d " " -f 1)
+          sed -i "s|FLIT_RELEASE: dev|FLIT_RELEASE: $VERSION|;s|FLIT_INSTALL_SHA256: dev|FLIT_INSTALL_SHA256: $script_sha|" dist/*.yml
+          for file in dist/docker-compose-v{4,6}.yml; do
+            grep -Fq "FLIT_INSTALL_SHA256: $script_sha" "$file"
+          done
           for service in backend frontend; do
             image="ghcr.io/cyli00/flit-panel/$service"
             context=springboot-backend

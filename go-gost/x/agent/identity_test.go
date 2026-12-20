@@ -15,6 +15,7 @@ import (
 func TestRejectInvalidInvitationBeforeChangingExistingIdentity(t *testing.T) {
 	for _, tc := range []struct{ name, host, previous, want string }{
 		{"fingerprint", "127.0.0.1:6367", "", "指纹"},
+		{"pinned", "127.0.0.1:6367", "", "不一致"},
 		{"host", "https://server:6367", "", "地址"},
 		{"node", "127.0.0.1:6367", "previous", "不匹配"},
 	} {
@@ -33,7 +34,11 @@ func TestRejectInvalidInvitationBeforeChangingExistingIdentity(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = agent.Enroll(context.Background(), strings.NewReader(base64.StdEncoding.EncodeToString(invitation)), previous, config)
+			pin := ""
+			if tc.name == "pinned" {
+				pin = strings.Repeat("a", 64)
+			}
+			err = agent.Enroll(context.Background(), strings.NewReader(base64.StdEncoding.EncodeToString(invitation)), previous, config, pin)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("unexpected enrollment result: %v", err)
 			}
