@@ -159,12 +159,11 @@ public class UserTunnelServiceImpl extends ServiceImpl<UserTunnelMapper, UserTun
         // 2. 检查是否更新了限速规则
         boolean speedChanged = hasSpeedChanged(existingUserTunnel.getSpeedId(), updateDto.getSpeedId());
         
-        // 3. 更新用户隧道权限属性
-        updateUserTunnelProperties(existingUserTunnel, updateDto);
-        
-        // 4. 保存更新
-        boolean success = this.updateById(existingUserTunnel);
-        
+        boolean success = this.update(new UpdateWrapper<UserTunnel>().eq("id", existingUserTunnel.getId())
+                .set("flow", updateDto.getFlow()).set("num", updateDto.getNum())
+                .set("flow_reset_time", updateDto.getFlowResetTime()).set("exp_time", updateDto.getExpTime())
+                .set("status", updateDto.getStatus()).set("speed_id", updateDto.getSpeedId()));
+
         if (success) {
             // 6. 如果限速规则发生变化，更新该用户隧道下的所有转发
             if (speedChanged) {
@@ -215,41 +214,6 @@ public class UserTunnelServiceImpl extends ServiceImpl<UserTunnelMapper, UserTun
         return this.baseMapper.getUserTunnelWithDetails(userId);
     }
 
-    /**
-     * 更新用户隧道权限属性
-     * 
-     * @param existingUserTunnel 现有的用户隧道权限对象
-     * @param updateDto 更新数据传输对象
-     */
-    private void updateUserTunnelProperties(UserTunnel existingUserTunnel, UserTunnelUpdateDto updateDto) {
-        // 更新基本属性
-        existingUserTunnel.setFlow(updateDto.getFlow());
-        existingUserTunnel.setNum(updateDto.getNum());
-        
-        // 更新可选属性（仅在非空时更新）
-        updateOptionalProperty(existingUserTunnel::setFlowResetTime, updateDto.getFlowResetTime());
-        updateOptionalProperty(existingUserTunnel::setExpTime, updateDto.getExpTime());
-        updateOptionalProperty(existingUserTunnel::setStatus, updateDto.getStatus());
-        
-        // 更新限速规则ID（允许设置为null，表示不限速）
-        existingUserTunnel.setSpeedId(updateDto.getSpeedId());
-    }
-
-    /**
-     * 更新可选属性（仅在值非空时更新）
-     * 
-     * @param setter 属性设置方法
-     * @param value 属性值
-     * @param <T> 属性类型
-     */
-    private <T> void updateOptionalProperty(java.util.function.Consumer<T> setter, T value) {
-        if (value != null) {
-            setter.accept(value);
-        }
-    }
-    
-
-    
     /**
      * 删除用户在指定隧道下的所有转发
      * 

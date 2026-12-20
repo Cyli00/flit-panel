@@ -21,6 +21,7 @@ import com.admin.service.TunnelService;
 import com.admin.service.UserTunnelService;
 import com.alibaba.fastjson2.JSONObject;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import lombok.Data;
 import org.springframework.util.StringUtils;
@@ -198,15 +199,14 @@ public class TunnelServiceImpl extends ServiceImpl<TunnelMapper, Tunnel> impleme
         }
 
 
-        // 5. 更新允许修改的字段
-        existingTunnel.setName(tunnelUpdateDto.getName());
-        existingTunnel.setFlow(tunnelUpdateDto.getFlow());
-        existingTunnel.setTcpListenAddr(tunnelUpdateDto.getTcpListenAddr());
-        existingTunnel.setUdpListenAddr(tunnelUpdateDto.getUdpListenAddr());
-        existingTunnel.setTrafficRatio(tunnelUpdateDto.getTrafficRatio());
-        existingTunnel.setProtocol(tunnelUpdateDto.getProtocol());
-        existingTunnel.setInterfaceName(tunnelUpdateDto.getInterfaceName());
-        this.updateById(existingTunnel);
+        var changes = new UpdateWrapper<Tunnel>().eq("id", existingTunnel.getId())
+                .eq("protocol", existingTunnel.getProtocol())
+                .set("name", tunnelUpdateDto.getName()).set("flow", tunnelUpdateDto.getFlow())
+                .set("tcp_listen_addr", tunnelUpdateDto.getTcpListenAddr())
+                .set("udp_listen_addr", tunnelUpdateDto.getUdpListenAddr())
+                .set(tunnelUpdateDto.getTrafficRatio() != null, "traffic_ratio", tunnelUpdateDto.getTrafficRatio())
+                .set("protocol", tunnelUpdateDto.getProtocol()).set("interface_name", tunnelUpdateDto.getInterfaceName());
+        if (!this.update(changes)) return R.err("隧道状态已变化，请刷新后重试");
         int err = 0;
         if (up != 0){
             List<Forward> tunnel = forwardService.list(new QueryWrapper<Forward>().eq("tunnel_id", tunnelUpdateDto.getId()));
