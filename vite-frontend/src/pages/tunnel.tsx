@@ -14,6 +14,7 @@ import toast from 'react-hot-toast';
 import { 
   createTunnel, 
   getTunnelList, 
+  upgradeRelay,
   updateTunnel, 
   deleteTunnel,
   getNodeList,
@@ -39,6 +40,7 @@ interface Tunnel {
 }
 
 interface Node {
+  management?: string;
   id: number;
   name: string;
   status: number; // 1: 在线, 0: 离线
@@ -85,6 +87,8 @@ export default function TunnelPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [diagnosisModalOpen, setDiagnosisModalOpen] = useState(false);
+  const [upgrade, setUpgrade] = useState<Tunnel | null>(null);
+  const [switching, setSwitching] = useState(false);
   const [isEdit, setIsEdit] = useState(false);
   const [submitLoading, setSubmitLoading] = useState(false);
   const [deleteLoading, setDeleteLoading] = useState(false);
@@ -108,6 +112,27 @@ export default function TunnelPage() {
     status: 1
   });
   
+  const ready = (id?: number | null) =>
+    nodes.some((node) => node.id === id && node.status === 1 && node.management === "mtls");
+
+  const secureTunnel = async () => {
+    if (!upgrade?.protocol || switching) return;
+    setSwitching(true);
+    try {
+      const result = await upgradeRelay(upgrade.id, upgrade.protocol);
+
+      if (result.code === 0) {
+        setUpgrade(null);
+        toast.success("已启用节点间双向验证");
+        await loadData();
+      } else {
+        toast.error(result.msg || "未收到两端确认，请检查隧道");
+      }
+    } finally {
+      setSwitching(false);
+    }
+  };
+
   // 表单验证错误
   const [errors, setErrors] = useState<{[key: string]: string}>({});
 
@@ -177,6 +202,9 @@ export default function TunnelPage() {
         newErrors.outNodeId = '隧道转发模式下，入口和出口不能是同一个节点';
       }
       
+      if (form.protocol === "flit-tls" && !isEdit && (!ready(form.inNodeId) || !ready(form.outNodeId))) {
+        newErrors.protocol = "需选择两台已安全接入并在线的节点";
+      }
       if (!form.protocol) {
         newErrors.protocol = '请选择协议类型';
       }
@@ -261,7 +289,7 @@ export default function TunnelPage() {
       ...prev,
       type,
       outNodeId: type === 1 ? null : prev.outNodeId,
-      protocol: type === 1 ? 'tls' : prev.protocol
+      protocol: type === 1 ? 'tls' : 'flit-tls'
     }));
   };
 
@@ -514,6 +542,25 @@ export default function TunnelPage() {
                           </code>
                         </div>
                       </div>
+
+                      {tunnel.type === 2 && (
+                        <div className="flex items-center justify-between text-xs gap-2">
+                          {tunnel.protocol === "flit-tls" ? (
+                            <span className="text-success-700">节点间双向验证已启用</span>
+                          ) : (
+                            <>
+                              <span>{tunnel.protocol?.toUpperCase()} · 兼容模式</span>
+                              <Button
+                                size="sm" color="primary" variant="light" className="px-1"
+                                isDisabled={!ready(tunnel.inNodeId) || !ready(tunnel.outNodeId)}
+                                onPress={() => setUpgrade(tunnel)}
+                              >
+                                {ready(tunnel.inNodeId) && ready(tunnel.outNodeId) ? "启用双向验证" : "等待两端安全接入"}
+                              </Button>
+                            </>
+                          )}
+                        </div>
+                      )}
 
                       {/* 配置信息 */}
                       <div className="flex justify-between items-center pt-2 border-t border-divider">
@@ -782,6 +829,11 @@ export default function TunnelPage() {
                           label="协议类型"
                           placeholder="请选择协议类型"
                           selectedKeys={[form.protocol]}
+                          isDisabled={isEdit && form.protocol === "flit-tls"}
+                          disabledKeys={isEdit ? ["flit-tls"] : []}
+                          description={form.protocol === "flit-tls"
+                            ? "两端需安全接入。面板离线超过 30 秒时可能无法新建连接。"
+                            : "兼容模式不核验两端节点身份，TCP 和 MTCP 为明文。"}
                           onSelectionChange={(keys) => {
                             const selectedKey = Array.from(keys)[0] as string;
                             if (selectedKey) {
@@ -792,10 +844,11 @@ export default function TunnelPage() {
                           errorMessage={errors.protocol}
                           variant="bordered"
                         >
+                          <SelectItem key="flit-tls">双向验证 TLS</SelectItem>
                           <SelectItem key="tls">TLS</SelectItem>
                           <SelectItem key="wss">WSS</SelectItem>
                           <SelectItem key="tcp">TCP</SelectItem>
-                          <SelectItem key="mtls">MTLS</SelectItem>
+                          <SelectItem key="mtls">MTLS（多路复用）</SelectItem>
                           <SelectItem key="mwss">MWSS</SelectItem>
                           <SelectItem key="mtcp">MTCP</SelectItem>
                         </Select>
@@ -873,6 +926,25 @@ export default function TunnelPage() {
                 </ModalFooter>
               </>
             )}
+          </ModalContent>
+        </Modal>
+
+        <Modal
+          isOpen={!!upgrade}
+          isDismissable={!switching}
+          isKeyboardDismissDisabled={switching}
+          onClose={() => { if (!switching) setUpgrade(null); }}
+        >
+          <ModalContent>
+            <ModalHeader>启用节点间双向验证</ModalHeader>
+            <ModalBody className="text-sm">
+              <p>将切换「{upgrade?.name}」下的全部转发，保留端口、目标和暂停状态。切换时已有连接可能中断，请在维护窗口操作。</p>
+              <p>新连接需面板授权，授权缓存 30 秒。面板离线时新的连接可能失败。完成后不能通过编辑降级。</p>
+            </ModalBody>
+            <ModalFooter>
+              <Button variant="flat" isDisabled={switching} onPress={() => setUpgrade(null)}>取消</Button>
+              <Button color="primary" isLoading={switching} onPress={secureTunnel}>确认切换</Button>
+            </ModalFooter>
           </ModalContent>
         </Modal>
 
