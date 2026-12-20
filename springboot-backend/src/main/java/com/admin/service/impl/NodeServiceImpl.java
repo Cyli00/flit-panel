@@ -22,6 +22,7 @@ import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import org.springframework.beans.BeanUtils;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
+import org.springframework.beans.factory.annotation.Value;
 
 import javax.annotation.Resource;
 import java.util.List;
@@ -80,6 +81,9 @@ public class NodeServiceImpl extends ServiceImpl<NodeMapper, Node> implements No
 
     @Resource
     AgentEnrollment enrollment;
+
+    @Value("${flit.release:dev}")
+    private String release;
 
 
     // ========== 公共接口实现 ==========
@@ -373,9 +377,13 @@ public class NodeServiceImpl extends ServiceImpl<NodeMapper, Node> implements No
         if (viteConfig == null) return R.err("请先前往网站配置中设置ip");
 
         try {
+            if (!release.matches("dev|v[0-9]+[.][0-9]+[.][0-9]+")) {
+                return R.err("面板发布版本无效");
+            }
+            String asset = "dev".equals(release) ? "latest/download" : "download/" + release;
             String bundle = enrollment.invite(node, viteConfig.getValue().trim());
             return R.ok("curl -fsSL --proto '=https' --proto-redir '=https' --max-time 45 --retry 2 "
-                    + "https://github.com/Cyli00/flit-panel/releases/latest/download/install.sh -o ./install.sh"
+                    + "https://github.com/Cyli00/flit-panel/releases/" + asset + "/install.sh -o ./install.sh"
                     + " && printf '%s' '" + bundle + "' | bash ./install.sh --enroll");
         } catch (IllegalArgumentException e) {
             return R.err("请将节点接入地址配置为主机名或 IP 加端口，IPv6 请加方括号");
