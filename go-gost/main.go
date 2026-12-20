@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"github.com/go-gost/x/agent"
 	"log"
 	_ "net/http/pprof"
 	"os"
@@ -11,11 +12,11 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/go-gost/core/logger"
 	xlogger "github.com/go-gost/x/logger"
 	"github.com/go-gost/x/service"
-	"github.com/go-gost/x/socket"
 	"github.com/judwhite/go-svc"
 )
 
@@ -84,8 +85,14 @@ func worker(id int, args []string, ctx *context.Context, ret *int) {
 	}
 }
 
-func init() {
+func parseFlags() {
 	var printVersion bool
+	var enroll, check, renew bool
+	var previous string
+	flag.BoolVar(&enroll, "enroll", false, "enroll using an invitation on stdin")
+	flag.StringVar(&previous, "previous", "", "previous node configuration")
+	flag.BoolVar(&check, "check", false, "check agent identity")
+	flag.BoolVar(&renew, "renew", false, "renew node certificate")
 
 	flag.Var(&services, "L", "service list")
 	flag.Var(&nodes, "F", "chain node list")
@@ -98,6 +105,13 @@ func init() {
 	flag.StringVar(&metricsAddr, "metrics", "", "metrics service address")
 	flag.Parse()
 
+	if enroll || check || renew {
+		if err := manageIdentity(enroll, check, renew, previous); err != nil {
+			log.Fatal(err)
+		}
+		os.Exit(0)
+	}
+
 	if printVersion {
 		fmt.Fprintf(os.Stdout, "gost %s (%s %s/%s)\n",
 			version, runtime.Version(), runtime.GOOS, runtime.GOARCH)
@@ -105,26 +119,41 @@ func init() {
 	}
 }
 
-func main() {
-	// 加载配置文件
-	config, err := LoadConfig("config.json")
-	if err != nil {
-		fmt.Println("❌ 配置加载失败: %v\n", err)
-		fmt.Println("请确保当前目录存在 config.json 文件")
-		os.Exit(1)
+func manageIdentity(enroll, check, renew bool, previous string) error {
+	if (enroll && (check || renew)) || (check && renew) {
+		return fmt.Errorf("一次只能执行一种证书操作")
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	if enroll {
+		return agent.Enroll(ctx, os.Stdin, previous, "config.json")
+	}
+	c, err := agent.Open("config.json")
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	if renew {
+		return c.Renew(ctx)
+	}
+	state, err := c.Check(ctx)
+	if err == nil {
+		fmt.Println(state)
+	}
+	return err
+}
 
-	fmt.Println("✅ 配置加载成功 - addr: %s", config.Addr)
-
-	log := xlogger.NewLogger()
-	logger.SetDefault(log)
-
-	wsReporter := socket.StartWebSocketReporterWithConfig(config.Addr, config.Secret, config.Http, config.Tls, config.Socks, "1.2.4")
-	defer wsReporter.Stop()
-	service.SetHTTPReportURL(config.Addr, config.Secret)
-
-	p := &program{}
-	if err := svc.Run(p); err != nil {
+func main() {
+	parseFlags()
+	client, err := agent.Open("config.json")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer client.Close()
+	service.SetManagement(client)
+	service.SetProtocolBlock(client.Protocols())
+	logger.SetDefault(xlogger.NewLogger())
+	if err := svc.Run(&program{client: client}); err != nil {
 		logger.Default().Fatal(err)
 	}
 }

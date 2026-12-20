@@ -1,7 +1,7 @@
 package com.admin.service.impl;
 
 import cn.hutool.core.util.IdUtil;
-import cn.hutool.core.util.StrUtil;
+import com.admin.agent.AgentEnrollment;
 import com.admin.common.dto.GostDto;
 import com.admin.common.dto.NodeDto;
 import com.admin.common.dto.NodeUpdateDto;
@@ -22,12 +22,12 @@ import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import org.springframework.beans.BeanUtils;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
+import org.springframework.beans.factory.annotation.Value;
 
 import javax.annotation.Resource;
 import java.util.List;
 import java.util.Objects;
 
-import org.springframework.beans.factory.annotation.Value;
 
 /**
  * <p>
@@ -78,6 +78,12 @@ public class NodeServiceImpl extends ServiceImpl<NodeMapper, Node> implements No
 
     @Resource
     ViteConfigService viteConfigService;
+
+    @Resource
+    AgentEnrollment enrollment;
+
+    @Value("${flit.release:dev}")
+    private String release;
 
 
     // ========== 公共接口实现 ==========
@@ -195,6 +201,9 @@ public class NodeServiceImpl extends ServiceImpl<NodeMapper, Node> implements No
 
         // 3. 执行删除操作
         boolean result = this.removeById(id);
+        if (result) {
+            WebSocketServer.disconnectNode(id);
+        }
         return result ? R.ok(SUCCESS_DELETE_MSG) : R.err(ERROR_DELETE_MSG);
     }
 
@@ -230,7 +239,7 @@ public class NodeServiceImpl extends ServiceImpl<NodeMapper, Node> implements No
         validatePortRange(node.getPortSta(), node.getPortEnd());
         
         // 设置默认属性
-        node.setSecret(IdUtil.simpleUUID());
+        node.setSecret("unbound:" + IdUtil.simpleUUID());
         node.setStatus(NODE_STATUS_ACTIVE);
         
         // 设置时间戳
@@ -271,7 +280,14 @@ public class NodeServiceImpl extends ServiceImpl<NodeMapper, Node> implements No
      * @param nodeList 节点列表
      */
     private void hideNodeSecrets(List<Node> nodeList) {
-        nodeList.forEach(node -> node.setSecret(null));
+        for (Node node : nodeList) {
+            String credential = node.getSecret();
+            String mode = credential.startsWith("mtls:") ? "mtls"
+                    : credential.startsWith("unbound:") ? "unbound"
+                    : credential.startsWith("revoked:") ? "revoked" : "legacy";
+            node.setManagement(mode);
+            node.setSecret(null);
+        }
     }
 
 
@@ -360,72 +376,20 @@ public class NodeServiceImpl extends ServiceImpl<NodeMapper, Node> implements No
         ViteConfig viteConfig = viteConfigService.getOne(new QueryWrapper<ViteConfig>().eq("name", "ip"));
         if (viteConfig == null) return R.err("请先前往网站配置中设置ip");
 
-        StringBuilder command = new StringBuilder();
-        
-        // 第一部分：下载安装脚本  
-        command.append("curl -L https://github.com/bqlpfy/flux-panel/releases/download/1.4.3/install.sh")
-               .append(" -o ./install.sh && chmod +x ./install.sh && ");
-        
-        // 处理服务器地址，如果是IPv6需要添加方括号
-        String processedServerAddr = processServerAddress(viteConfig.getValue());
-        
-        // 第二部分：执行安装脚本（去掉-u参数）
-        command.append("./install.sh")
-               .append(" -a ").append(processedServerAddr)  // 服务器地址
-               .append(" -s ").append(node.getSecret());    // 节点密钥
-        
-        return R.ok(command.toString());
-    }
-
-    /**
-     * 处理服务器地址，确保IPv6地址被方括号包裹
-     * 
-     * @param serverAddr 原始服务器地址，格式可能为 host:port
-     * @return 处理后的服务器地址
-     */
-    private String processServerAddress(String serverAddr) {
-        if (StrUtil.isBlank(serverAddr)) {
-            return serverAddr;
+        try {
+            if (!release.matches("dev|v[0-9]+[.][0-9]+[.][0-9]+")) {
+                return R.err("面板发布版本无效");
+            }
+            String asset = "dev".equals(release) ? "latest/download" : "download/" + release;
+            String bundle = enrollment.invite(node, viteConfig.getValue().trim());
+            return R.ok("curl -fsSL --proto '=https' --proto-redir '=https' --max-time 45 --retry 2 "
+                    + "https://github.com/Cyli00/flit-panel/releases/" + asset + "/install.sh -o ./install.sh"
+                    + " && printf '%s' '" + bundle + "' | bash ./install.sh --enroll");
+        } catch (IllegalArgumentException e) {
+            return R.err("请将节点接入地址配置为主机名或 IP 加端口，IPv6 请加方括号");
+        } catch (Exception e) {
+            throw new IllegalStateException("生成节点安装凭据失败", e);
         }
-        
-        // 如果已经被方括号包裹，直接返回
-        if (serverAddr.startsWith("[")) {
-            return serverAddr;
-        }
-        
-        // 查找最后一个冒号，分离主机和端口
-        int lastColonIndex = serverAddr.lastIndexOf(':');
-        if (lastColonIndex == -1) {
-            // 没有端口号，直接检查是否需要包裹
-            return isIPv6Address(serverAddr) ? "[" + serverAddr + "]" : serverAddr;
-        }
-        
-        String host = serverAddr.substring(0, lastColonIndex);
-        String port = serverAddr.substring(lastColonIndex);
-        
-        // 检查主机部分是否为IPv6地址
-        if (isIPv6Address(host)) {
-            return "[" + host + "]" + port;
-        }
-        
-        return serverAddr;
-    }
-
-    /**
-     * 判断是否为IPv6地址
-     * 
-     * @param address 地址字符串（不包含端口号）
-     * @return 是否为IPv6地址
-     */
-    private boolean isIPv6Address(String address) {
-        // IPv6地址包含多个冒号，至少2个
-        if (!address.contains(":")) {
-            return false;
-        }
-        
-        // 计算冒号数量，IPv6地址至少有2个冒号
-        long colonCount = address.chars().filter(ch -> ch == ':').count();
-        return colonCount >= 2;
     }
 
     /**

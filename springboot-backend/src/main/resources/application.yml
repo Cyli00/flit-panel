@@ -39,6 +39,10 @@ mybatis-plus:
 #    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
 
 jwt-secret: ${JWT_SECRET}
+# token 有效期（天）
+jwt-expire-days: ${JWT_EXPIRE_DAYS:7}
+# 密码强哈希与登录自动迁移；设为 false 时仍写 MD5、不迁移，用于保留回滚到 1.4.3 的能力
+password-hash-upgrade: ${PASSWORD_HASH_UPGRADE:true}
 log-dir: ${LOG_DIR}
 
 

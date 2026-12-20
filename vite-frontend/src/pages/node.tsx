@@ -16,8 +16,10 @@ import axios from 'axios';
 import { 
   createNode, 
   getNodeList, 
+  getMonitorTicket,
   updateNode, 
   deleteNode,
+  revokeNodeIdentity,
   getNodeInstallCommand
 } from "@/api";
 
@@ -29,6 +31,7 @@ interface Node {
   portSta: number;
   portEnd: number;
   version?: string;
+  management?: 'mtls' | 'legacy' | 'unbound' | 'revoked';
   http?: number; // 0 关 1 开
   tls?: number;  // 0 关 1 开
   socks?: number; // 0 关 1 开
@@ -87,8 +90,11 @@ export default function NodePage() {
   const [installCommandModal, setInstallCommandModal] = useState(false);
   const [installCommand, setInstallCommand] = useState('');
   const [currentNodeName, setCurrentNodeName] = useState('');
+  const [revokeTarget, setRevokeTarget] = useState<Node | null>(null);
+  const [revoking, setRevoking] = useState(false);
   
   const websocketRef = useRef<WebSocket | null>(null);
+  const socketGeneration = useRef(0);
   const reconnectTimerRef = useRef<NodeJS.Timeout | null>(null);
   const reconnectAttemptsRef = useRef(0);
   const maxReconnectAttempts = 5;
@@ -125,7 +131,7 @@ export default function NodePage() {
   };
 
   // 初始化WebSocket连接
-  const initWebSocket = () => {
+  const initWebSocket = async () => {
     if (websocketRef.current && 
         (websocketRef.current.readyState === WebSocket.OPEN || 
          websocketRef.current.readyState === WebSocket.CONNECTING)) {
@@ -136,12 +142,18 @@ export default function NodePage() {
       closeWebSocket();
     }
     
-    // 构建WebSocket URL，使用axios的baseURL
-    const baseUrl = axios.defaults.baseURL || (import.meta.env.VITE_API_BASE ? `${import.meta.env.VITE_API_BASE}/api/v1/` : '/api/v1/');
-    const wsUrl = baseUrl.replace(/^http/, 'ws').replace(/\/api\/v1\/$/, '') + `/system-info?type=0&secret=${localStorage.getItem('token')}`;
-    
+    const generation = ++socketGeneration.current;
     try {
-      websocketRef.current = new WebSocket(wsUrl);
+      const base = new URL(axios.defaults.baseURL || '/api/v1/', window.location.href);
+      const wsUrl = new URL('../../system-info?type=0', base);
+      wsUrl.protocol = base.protocol === 'https:' ? 'wss:' : 'ws:';
+      const ticket = await getMonitorTicket();
+      if (generation !== socketGeneration.current) return;
+      if (ticket.code !== 0 || !ticket.data) {
+        if (ticket.code !== 401 && ticket.code !== 403) attemptReconnect();
+        return;
+      }
+      websocketRef.current = new WebSocket(wsUrl, ['flit.monitor.v1', ticket.data]);
       
       websocketRef.current.onopen = () => {
         reconnectAttemptsRef.current = 0;
@@ -160,12 +172,12 @@ export default function NodePage() {
         // WebSocket错误时不输出错误信息
       };
       
-      websocketRef.current.onclose = () => {
+      websocketRef.current.onclose = (event) => {
         websocketRef.current = null;
-        attemptReconnect();
+        if (event.code !== 1008) attemptReconnect();
       };
     } catch (error) {
-      attemptReconnect();
+      if (generation === socketGeneration.current) attemptReconnect();
     }
   };
 
@@ -173,7 +185,9 @@ export default function NodePage() {
   const handleWebSocketMessage = (data: any) => {
     const { id, type, data: messageData } = data;
     
-    if (type === 'status') {
+    if (type === 'management') {
+      setNodeList(prev => prev.map(node => node.id == id ? { ...node, management: messageData } : node));
+    } else if (type === 'status') {
       setNodeList(prev => prev.map(node => {
         if (node.id == id) {
           return {
@@ -260,6 +274,7 @@ export default function NodePage() {
 
   // 关闭WebSocket连接
   const closeWebSocket = () => {
+    socketGeneration.current++;
     if (reconnectTimerRef.current) {
       clearTimeout(reconnectTimerRef.current);
       reconnectTimerRef.current = null;
@@ -477,15 +492,9 @@ export default function NodePage() {
     try {
       const res = await getNodeInstallCommand(node.id);
       if (res.code === 0 && res.data) {
-        try {
-          await navigator.clipboard.writeText(res.data);
-          toast.success('安装命令已复制到剪贴板');
-        } catch (copyError) {
-          // 复制失败，显示安装命令模态框
-          setInstallCommand(res.data);
-          setCurrentNodeName(node.name);
-          setInstallCommandModal(true);
-        }
+        setInstallCommand(res.data);
+        setCurrentNodeName(node.name);
+        setInstallCommandModal(true);
       } else {
         toast.error(res.msg || '获取安装命令失败');
       }
@@ -498,12 +507,35 @@ export default function NodePage() {
     }
   };
 
-  // 手动复制安装命令
+  const closeInstall = () => {
+    setInstallCommandModal(false);
+    setInstallCommand('');
+  };
+
+  const revoke = async () => {
+    if (!revokeTarget || revoking) return;
+    setRevoking(true);
+    try {
+      const result = await revokeNodeIdentity(revokeTarget.id);
+      if (result.code !== 0) {
+        toast.error(result.msg || '吊销失败');
+        return;
+      }
+      toast.success('已吊销管理凭据');
+      setRevokeTarget(null);
+      await loadNodes();
+    } catch {
+      toast.error('网络错误，请重试');
+    } finally {
+      setRevoking(false);
+    }
+  };
+
   const handleManualCopy = async () => {
     try {
       await navigator.clipboard.writeText(installCommand);
       toast.success('安装命令已复制到剪贴板');
-      setInstallCommandModal(false);
+      closeInstall();
     } catch (error) {
       toast.error('复制失败，请手动选择文本复制');
     }
@@ -683,7 +715,10 @@ export default function NodePage() {
                     </div>
                     <div className="flex justify-between text-sm">
                       <span className="text-default-600">版本</span>
-                      <span className="text-xs">{node.version || '未知'}</span>
+                      <span className="text-xs">
+                        {node.management === 'mtls' ? 'mTLS' : node.management === 'legacy' ? '旧协议' :
+                          node.management === 'revoked' ? '已吊销' : '待接入'} · {node.version || '未知'}
+                      </span>
                     </div>
                     <div className="flex justify-between text-sm">
                       <span className="text-default-600">开机时间</span>
@@ -796,8 +831,14 @@ export default function NodePage() {
                         isLoading={node.copyLoading}
                         className="flex-1 min-h-8"
                       >
-                        安装
+                        {node.management === 'legacy' ? '安全迁移' : node.management === 'mtls' ? '重新接入' : '安装'}
                       </Button>
+                      {node.management === 'mtls' && (
+                        <Button size="sm" variant="light" color="danger" className="min-w-0"
+                          onPress={() => setRevokeTarget(node)}>
+                          吊销
+                        </Button>
+                      )}
                       <Button
                         size="sm"
                         variant="flat"
@@ -1038,60 +1079,62 @@ export default function NodePage() {
           </ModalContent>
         </Modal>
 
-        {/* 安装命令模态框 */}
+        <Modal isOpen={!!revokeTarget} onClose={() => setRevokeTarget(null)}>
+          <ModalContent>
+            <ModalHeader>吊销管理凭据</ModalHeader>
+            <ModalBody>
+              <p>将断开 <strong>{revokeTarget?.name}</strong> 与面板的连接，并作废安装邀请。已有转发仍可能运行，重新管理需在节点执行新的安装命令。</p>
+            </ModalBody>
+            <ModalFooter>
+              <Button variant="light" onPress={() => setRevokeTarget(null)}>取消</Button>
+              <Button color="danger" isLoading={revoking} onPress={revoke}>确认吊销</Button>
+            </ModalFooter>
+          </ModalContent>
+        </Modal>
         <Modal 
           isOpen={installCommandModal} 
-          onClose={() => setInstallCommandModal(false)}
+          onClose={closeInstall}
           size="2xl"
         scrollBehavior="outside"
         backdrop="blur"
         placement="center"
         >
           <ModalContent>
-            <ModalHeader>安装命令 - {currentNodeName}</ModalHeader>
+            <ModalHeader>安全接入 · {currentNodeName}</ModalHeader>
             <ModalBody>
               <div className="space-y-4">
                 <p className="text-sm text-default-600">
-                  请复制以下安装命令到服务器上执行：
+                  在这台节点上用 root 执行。命令 10 分钟内有效，仅限本节点使用，请勿分享。
                 </p>
                 <div className="relative">
                   <Textarea
                     value={installCommand}
                     readOnly
                     variant="bordered"
-                    minRows={6}
-                    maxRows={10}
-                    className="font-mono text-sm"
+                    minRows={4}
+                    maxRows={6}
                     classNames={{
                       input: "font-mono text-sm"
                     }}
                   />
-                  <Button
-                    size="sm"
-                    color="primary"
-                    variant="flat"
-                    className="absolute top-2 right-2"
-                    onPress={handleManualCopy}
-                  >
-                    复制
-                  </Button>
                 </div>
                 <div className="text-xs text-default-500">
-                  💡 提示：如果复制按钮失效，请手动选择上方文本进行复制
+                  脚本会保留原端口和隧道，切换时已有连接可能短暂中断。逐台迁移，先确认当前节点恢复在线再升级另一端。
                 </div>
               </div>
             </ModalBody>
             <ModalFooter>
               <Button
                 variant="flat"
-                onPress={() => setInstallCommandModal(false)}
+                onPress={closeInstall}
               >
                 关闭
               </Button>
+              <Button color="primary" onPress={handleManualCopy}>复制安装命令</Button>
             </ModalFooter>
           </ModalContent>
         </Modal>
       </div>
     
   );
-} 
+}
