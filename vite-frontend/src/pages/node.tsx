@@ -16,6 +16,7 @@ import axios from 'axios';
 import { 
   createNode, 
   getNodeList, 
+  getMonitorTicket,
   updateNode, 
   deleteNode,
   getNodeInstallCommand
@@ -89,6 +90,7 @@ export default function NodePage() {
   const [currentNodeName, setCurrentNodeName] = useState('');
   
   const websocketRef = useRef<WebSocket | null>(null);
+  const socketGeneration = useRef(0);
   const reconnectTimerRef = useRef<NodeJS.Timeout | null>(null);
   const reconnectAttemptsRef = useRef(0);
   const maxReconnectAttempts = 5;
@@ -125,7 +127,7 @@ export default function NodePage() {
   };
 
   // 初始化WebSocket连接
-  const initWebSocket = () => {
+  const initWebSocket = async () => {
     if (websocketRef.current && 
         (websocketRef.current.readyState === WebSocket.OPEN || 
          websocketRef.current.readyState === WebSocket.CONNECTING)) {
@@ -136,12 +138,18 @@ export default function NodePage() {
       closeWebSocket();
     }
     
-    // 构建WebSocket URL，使用axios的baseURL
-    const baseUrl = axios.defaults.baseURL || (import.meta.env.VITE_API_BASE ? `${import.meta.env.VITE_API_BASE}/api/v1/` : '/api/v1/');
-    const wsUrl = baseUrl.replace(/^http/, 'ws').replace(/\/api\/v1\/$/, '') + `/system-info?type=0&secret=${localStorage.getItem('token')}`;
-    
+    const generation = ++socketGeneration.current;
     try {
-      websocketRef.current = new WebSocket(wsUrl);
+      const base = new URL(axios.defaults.baseURL || '/api/v1/', window.location.href);
+      const wsUrl = new URL('../../system-info?type=0', base);
+      wsUrl.protocol = base.protocol === 'https:' ? 'wss:' : 'ws:';
+      const ticket = await getMonitorTicket();
+      if (generation !== socketGeneration.current) return;
+      if (ticket.code !== 0 || !ticket.data) {
+        if (ticket.code !== 401 && ticket.code !== 403) attemptReconnect();
+        return;
+      }
+      websocketRef.current = new WebSocket(wsUrl, ['flit.monitor.v1', ticket.data]);
       
       websocketRef.current.onopen = () => {
         reconnectAttemptsRef.current = 0;
@@ -160,12 +168,12 @@ export default function NodePage() {
         // WebSocket错误时不输出错误信息
       };
       
-      websocketRef.current.onclose = () => {
+      websocketRef.current.onclose = (event) => {
         websocketRef.current = null;
-        attemptReconnect();
+        if (event.code !== 1008) attemptReconnect();
       };
     } catch (error) {
-      attemptReconnect();
+      if (generation === socketGeneration.current) attemptReconnect();
     }
   };
 
@@ -260,6 +268,7 @@ export default function NodePage() {
 
   // 关闭WebSocket连接
   const closeWebSocket = () => {
+    socketGeneration.current++;
     if (reconnectTimerRef.current) {
       clearTimeout(reconnectTimerRef.current);
       reconnectTimerRef.current = null;
@@ -1094,4 +1103,4 @@ export default function NodePage() {
       </div>
     
   );
-} 
+}
