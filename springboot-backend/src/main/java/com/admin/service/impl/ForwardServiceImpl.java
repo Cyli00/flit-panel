@@ -5,6 +5,7 @@ import com.admin.common.dto.ForwardUpdateDto;
 import com.admin.common.dto.ForwardWithTunnelDto;
 import com.admin.common.dto.GostDto;
 import com.admin.common.lang.R;
+import com.admin.common.utils.ForwardLocks;
 import com.admin.common.utils.GostUtil;
 import com.admin.common.utils.JwtUtil;
 import com.admin.common.utils.WebSocketServer;
@@ -12,6 +13,7 @@ import com.admin.entity.*;
 import com.admin.mapper.ForwardMapper;
 import com.admin.service.*;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.alibaba.fastjson.JSONObject;
 import lombok.Data;
@@ -49,6 +51,15 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
     private static final int TUNNEL_STATUS_ACTIVE = 1;
 
     private static final long BYTES_TO_GB = 1024L * 1024L * 1024L;
+
+    /**
+     * 端口分配锁与进程内预留表。
+     * 分配端口是“先查已占用端口，再写库”，两步之间别的请求看不到新端口，并发创建/编辑会拿到同一个端口。
+     * 这里用一把锁串行化“计算已占用端口 + 预留”，并把已预留但尚未写库的端口也视为占用，写库后再释放。
+     * 面板按单实例部署（docker-compose 只有一个后端容器），进程内锁即可覆盖全部请求。
+     */
+    private static final Object PORT_ALLOCATION_LOCK = new Object();
+    private static final Map<Long, Set<Integer>> RESERVED_PORTS = new HashMap<>();
 
     @Resource
     @Lazy
@@ -90,10 +101,14 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
             return R.err(portAllocation.getErrorMessage());
         }
 
-        // 5. 创建并保存Forward对象
+        // 5. 创建并保存Forward对象（写库后才释放端口预留）
         Forward forward = createForwardEntity(forwardDto, currentUser, portAllocation);
-        if (!this.save(forward)) {
-            return R.err("端口转发创建失败");
+        try {
+            if (!this.save(forward)) {
+                return R.err("端口转发创建失败");
+            }
+        } finally {
+            releasePorts(portAllocation);
         }
 
         // 6. 获取所需的节点信息
@@ -130,6 +145,12 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
 
     @Override
     public R updateForward(ForwardUpdateDto forwardUpdateDto) {
+        synchronized (ForwardLocks.of(forwardUpdateDto.getId())) {
+            return updateForwardLocked(forwardUpdateDto);
+        }
+    }
+
+    private R updateForwardLocked(ForwardUpdateDto forwardUpdateDto) {
         // 1. 获取当前用户信息
         UserInfo currentUser = getCurrentUserInfo();
         if (currentUser.getRoleId() != ADMIN_ROLE_ID) {
@@ -214,8 +235,18 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
             userTunnel = getUserTunnel(existForward.getUserId(), tunnel.getId().intValue());
         }
 
-        // 6. 更新Forward对象
-        Forward updatedForward = updateForwardEntity(forwardUpdateDto, existForward, tunnel);
+        // 6. 更新Forward对象（若重新分配了端口，保存前一直保留预留）
+        List<PortAllocation> reservations = new ArrayList<>();
+        try {
+            return applyForwardUpdate(forwardUpdateDto, existForward, tunnel, tunnelChanged, permissionResult, userTunnel, reservations);
+        } finally {
+            reservations.forEach(this::releasePorts);
+        }
+    }
+
+    private R applyForwardUpdate(ForwardUpdateDto forwardUpdateDto, Forward existForward, Tunnel tunnel, boolean tunnelChanged,
+                                 UserPermissionResult permissionResult, UserTunnel userTunnel, List<PortAllocation> reservations) {
+        Forward updatedForward = updateForwardEntity(forwardUpdateDto, existForward, tunnel, reservations);
 
         // 7. 获取所需的节点信息
         NodeInfo nodeInfo = getRequiredNodes(tunnel);
@@ -244,6 +275,12 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
 
     @Override
     public R deleteForward(Long id) {
+        synchronized (ForwardLocks.of(id)) {
+            return deleteForwardLocked(id);
+        }
+    }
+
+    private R deleteForwardLocked(Long id) {
         // 1. 获取当前用户信息
         UserInfo currentUser = getCurrentUserInfo();
 
@@ -304,6 +341,12 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
 
     @Override
     public R forceDeleteForward(Long id) {
+        synchronized (ForwardLocks.of(id)) {
+            return forceDeleteForwardLocked(id);
+        }
+    }
+
+    private R forceDeleteForwardLocked(Long id) {
         // 1. 获取当前用户信息
         UserInfo currentUser = getCurrentUserInfo();
 
@@ -326,6 +369,12 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
      * 改变转发状态（暂停/恢复）
      */
     private R changeForwardStatus(Long id, int targetStatus, String operation, String gostMethod) {
+        synchronized (ForwardLocks.of(id)) {
+            return changeForwardStatusLocked(id, targetStatus, operation, gostMethod);
+        }
+    }
+
+    private R changeForwardStatusLocked(Long id, int targetStatus, String operation, String gostMethod) {
         // 1. 获取当前用户信息
         UserInfo currentUser = getCurrentUserInfo();
 
@@ -895,6 +944,54 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
      * 分配端口
      */
     private PortAllocation allocatePorts(Tunnel tunnel, Integer specifiedInPort, Long excludeForwardId) {
+        synchronized (PORT_ALLOCATION_LOCK) {
+            PortAllocation allocation = allocatePortsLocked(tunnel, specifiedInPort, excludeForwardId);
+            if (!allocation.isHasError()) {
+                reservePort(tunnel.getInNodeId(), allocation.getInPort());
+                allocation.setReservedInNodeId(tunnel.getInNodeId());
+                if (allocation.getOutPort() != null) {
+                    reservePort(tunnel.getOutNodeId(), allocation.getOutPort());
+                    allocation.setReservedOutNodeId(tunnel.getOutNodeId());
+                }
+            }
+            return allocation;
+        }
+    }
+
+    private void reservePort(Long nodeId, Integer port) {
+        RESERVED_PORTS.computeIfAbsent(nodeId, k -> new HashSet<>()).add(port);
+    }
+
+    /**
+     * 写库完成（或失败）后释放预留；此后端口占用以数据库为准
+     */
+    private void releasePorts(PortAllocation allocation) {
+        if (allocation == null || allocation.isHasError()) {
+            return;
+        }
+        synchronized (PORT_ALLOCATION_LOCK) {
+            removeReservation(allocation.getReservedInNodeId(), allocation.getInPort());
+            removeReservation(allocation.getReservedOutNodeId(), allocation.getOutPort());
+        }
+    }
+
+    private void removeReservation(Long nodeId, Integer port) {
+        if (nodeId == null || port == null) {
+            return;
+        }
+        Set<Integer> ports = RESERVED_PORTS.get(nodeId);
+        if (ports != null) {
+            ports.remove(port);
+            if (ports.isEmpty()) {
+                RESERVED_PORTS.remove(nodeId);
+            }
+        }
+    }
+
+    /**
+     * 必须在 PORT_ALLOCATION_LOCK 内调用
+     */
+    private PortAllocation allocatePortsLocked(Tunnel tunnel, Integer specifiedInPort, Long excludeForwardId) {
         Integer inPort;
 
         if (specifiedInPort != null) {
@@ -913,7 +1010,13 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
 
         Integer outPort = null;
         if (tunnel.getType() == TUNNEL_TYPE_TUNNEL_FORWARD) {
-            outPort = allocateOutPort(tunnel, excludeForwardId);
+            // 入口和出口可能是同一节点：临时把入口端口算作占用，避免出口拿到同一个端口
+            reservePort(tunnel.getInNodeId(), inPort);
+            try {
+                outPort = allocateOutPort(tunnel, excludeForwardId);
+            } finally {
+                removeReservation(tunnel.getInNodeId(), inPort);
+            }
             if (outPort == null) {
                 return PortAllocation.error("隧道出口端口已满，无法分配新端口");
             }
@@ -942,7 +1045,7 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
     /**
      * 更新Forward实体对象
      */
-    private Forward updateForwardEntity(ForwardUpdateDto forwardUpdateDto, Forward existForward, Tunnel tunnel) {
+    private Forward updateForwardEntity(ForwardUpdateDto forwardUpdateDto, Forward existForward, Tunnel tunnel, List<PortAllocation> reservations) {
         Forward forward = new Forward();
         BeanUtils.copyProperties(forwardUpdateDto, forward);
 
@@ -963,6 +1066,7 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
             if (portAllocation.isHasError()) {
                 throw new RuntimeException(portAllocation.getErrorMessage());
             }
+            reservations.add(portAllocation);
             forward.setInPort(portAllocation.getInPort());
             forward.setOutPort(portAllocation.getOutPort());
         } else {
@@ -1230,7 +1334,8 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
      */
     private void updateForwardStatusToError(Forward forward) {
         forward.setStatus(FORWARD_STATUS_ERROR);
-        this.updateById(forward);
+        // 只改状态，避免整行覆盖其他请求刚保存的字段
+        this.update(new UpdateWrapper<Forward>().set("status", FORWARD_STATUS_ERROR).eq("id", forward.getId()));
     }
 
     /**
@@ -1328,6 +1433,11 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
      */
     private Set<Integer> getAllUsedPortsOnNode(Long nodeId, Long excludeForwardId) {
         Set<Integer> usedPorts = new HashSet<>();
+
+        // 0. 其他请求已预留、尚未写库的端口（调用方持有 PORT_ALLOCATION_LOCK）
+        synchronized (PORT_ALLOCATION_LOCK) {
+            usedPorts.addAll(RESERVED_PORTS.getOrDefault(nodeId, Collections.emptySet()));
+        }
 
         // 1. 收集该节点作为入口时占用的端口
         List<Tunnel> inTunnels = tunnelService.list(new QueryWrapper<Tunnel>().eq("in_node_id", nodeId));
@@ -1449,6 +1559,9 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
         private final String errorMessage;
         private final Integer inPort;
         private final Integer outPort;
+        // 已在进程内预留端口的节点，用于写库后释放
+        private Long reservedInNodeId;
+        private Long reservedOutNodeId;
 
         private PortAllocation(boolean hasError, String errorMessage, Integer inPort, Integer outPort) {
             this.hasError = hasError;

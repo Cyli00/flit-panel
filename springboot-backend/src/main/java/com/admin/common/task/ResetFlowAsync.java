@@ -1,5 +1,6 @@
 package com.admin.common.task;
 
+import com.admin.common.utils.ForwardLocks;
 import com.admin.common.utils.GostUtil;
 import com.admin.entity.Forward;
 import com.admin.entity.Tunnel;
@@ -199,9 +200,11 @@ public class ResetFlowAsync {
             for (Forward forward : forwardList) {
                 UserTunnel userTunnel = userTunnelService.getOne(new QueryWrapper<UserTunnel>().eq("user_id", forward.getUserId()).eq("tunnel_id", forward.getTunnelId()));
                 if (userTunnel != null) {
-                    pauseForwardService(forward, userTunnel.getId());
-                    forward.setStatus(0);
-                    forwardService.updateById(forward);
+                    synchronized (ForwardLocks.of(forward.getId())) {
+                        pauseForwardService(forward, userTunnel.getId());
+                        // 只改状态，不用列表里的旧数据整行覆盖（可能把并发编辑的端口写回去）
+                        forwardService.update(new UpdateWrapper<Forward>().set("status", 0).eq("id", forward.getId()));
+                    }
                 }
             }
             user.setStatus(0);
@@ -217,9 +220,10 @@ public class ResetFlowAsync {
         for (UserTunnel userTunnel : user_tunnel_list) {
             List<Forward> forwardList = forwardService.list(new QueryWrapper<Forward>().eq("tunnel_id", userTunnel.getTunnelId()).eq("user_id", userTunnel.getUserId()).eq("status", 1));
             for (Forward forward : forwardList) {
-                pauseForwardService(forward, userTunnel.getId());
-                forward.setStatus(0);
-                forwardService.updateById(forward);
+                synchronized (ForwardLocks.of(forward.getId())) {
+                    pauseForwardService(forward, userTunnel.getId());
+                    forwardService.update(new UpdateWrapper<Forward>().set("status", 0).eq("id", forward.getId()));
+                }
             }
             userTunnel.setStatus(0);
             userTunnelService.updateById(userTunnel);

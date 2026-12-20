@@ -3,6 +3,7 @@ package com.admin.config;
 
 import com.admin.common.utils.IpUtils;
 import com.admin.common.utils.JwtUtil;
+import com.admin.common.utils.TokenAuthChecker;
 import com.admin.entity.Node;
 import com.admin.service.NodeService;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
@@ -27,6 +28,9 @@ public class WebSocketInterceptor extends HttpSessionHandshakeInterceptor {
     @Resource
     NodeService nodeService;
 
+    @Resource
+    TokenAuthChecker tokenAuthChecker;
+
     @Override
     public void afterHandshake(ServerHttpRequest request, ServerHttpResponse response, WebSocketHandler wsHandler, Exception ex) {
 
@@ -42,7 +46,8 @@ public class WebSocketInterceptor extends HttpSessionHandshakeInterceptor {
         String tls = serverHttpRequest.getServletRequest().getParameter("tls");
         String socks = serverHttpRequest.getServletRequest().getParameter("socks");
         if (Objects.equals(type, "1")) {
-            System.out.println("type: " + type + " - version: " + version + " - secret: " + secret + " - IP: " + getClientIp(request));
+            // 不在日志里输出节点密钥
+            log.info("节点连接请求 type: {} - version: {} - IP: {}", type, version, getClientIp(request));
             Node node = nodeService.getOne(new QueryWrapper<Node>().eq("secret", secret));
             if (node == null) {
                 log.info("节点验证失败：未找到匹配的secret");
@@ -57,9 +62,12 @@ public class WebSocketInterceptor extends HttpSessionHandshakeInterceptor {
             log.info("节点 {} 通过验证，版本: {}", node.getId(), version);
             // 不在这里更新状态，等到连接建立后再统一更新
         }else {
-            boolean b = JwtUtil.validateToken(secret);
+            boolean b = tokenAuthChecker.isActive(secret);
             if (!b) return false;
             attributes.put("id", JwtUtil.getUserIdFromToken(secret));
+            // 连接建立后发送消息前还要复查，见 WebSocketServer.sendToAdmin
+            attributes.put("authToken", secret);
+            attributes.put("authCheckedAt", System.currentTimeMillis());
         }
         attributes.put("type", type);
         return true;
