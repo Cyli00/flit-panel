@@ -1,373 +1,282 @@
-#!/bin/bash
+#!/usr/bin/env bash
+set -Eeuo pipefail
+umask 077
 
-# 获取系统架构
-get_architecture() {
-    ARCH=$(uname -m)
-    case $ARCH in
-        x86_64)
-            echo "amd64"
-            ;;
-        aarch64|arm64)
-            echo "arm64"
-            ;;
-        *)
-            echo "amd64"  # 默认使用 amd64
-            ;;
-    esac
-}
+dir=/etc/gost
+unit=/etc/systemd/system/gost.service
+release=https://github.com/Cyli00/flit-panel/releases/latest/download
+stage=
+rollback=$dir/.migration
+switching=0
+mode=${1:-menu}
+offline=
 
-# 构建下载地址
-build_download_url() {
-    local ARCH=$(get_architecture)
-    echo "https://github.com/bqlpfy/flux-panel/releases/download/1.4.3/gost-${ARCH}"
-}
-
-# 下载地址
-DOWNLOAD_URL=$(build_download_url)
-INSTALL_DIR="/etc/gost"
-COUNTRY=$(curl -s https://ipinfo.io/country)
-if [ "$COUNTRY" = "CN" ]; then
-    # 拼接 URL
-    DOWNLOAD_URL="https://ghfast.top/${DOWNLOAD_URL}"
-fi
-
-
-
-# 显示菜单
-show_menu() {
-  echo "==============================================="
-  echo "              管理脚本"
-  echo "==============================================="
-  echo "请选择操作："
-  echo "1. 安装"
-  echo "2. 更新"  
-  echo "3. 卸载"
-  echo "4. 退出"
-  echo "==============================================="
-}
-
-# 删除脚本自身
-delete_self() {
-  echo ""
-  echo "🗑️ 操作已完成，正在清理脚本文件..."
-  SCRIPT_PATH="$(readlink -f "$0" 2>/dev/null || realpath "$0" 2>/dev/null || echo "$0")"
-  sleep 1
-  rm -f "$SCRIPT_PATH" && echo "✅ 脚本文件已删除" || echo "❌ 删除脚本文件失败"
-}
-
-# 检查并安装 tcpkill
-check_and_install_tcpkill() {
-  # 检查 tcpkill 是否已安装
-  if command -v tcpkill &> /dev/null; then
-    return 0
-  fi
-  
-  # 检测操作系统类型
-  OS_TYPE=$(uname -s)
-  
-  # 检查是否需要 sudo
-  if [[ $EUID -ne 0 ]]; then
-    SUDO_CMD="sudo"
-  else
-    SUDO_CMD=""
-  fi
-  
-  if [[ "$OS_TYPE" == "Darwin" ]]; then
-    if command -v brew &> /dev/null; then
-      brew install dsniff &> /dev/null
-    fi
-    return 0
-  fi
-  
-  # 检测 Linux 发行版并安装对应的包
-  if [ -f /etc/os-release ]; then
-    . /etc/os-release
-    DISTRO=$ID
-  elif [ -f /etc/redhat-release ]; then
-    DISTRO="rhel"
-  elif [ -f /etc/debian_version ]; then
-    DISTRO="debian"
-  else
-    return 0
-  fi
-  
-  case $DISTRO in
-    ubuntu|debian)
-      $SUDO_CMD apt update &> /dev/null
-      $SUDO_CMD apt install -y dsniff &> /dev/null
-      ;;
-    centos|rhel|fedora)
-      if command -v dnf &> /dev/null; then
-        $SUDO_CMD dnf install -y dsniff &> /dev/null
-      elif command -v yum &> /dev/null; then
-        $SUDO_CMD yum install -y dsniff &> /dev/null
-      fi
-      ;;
-    alpine)
-      $SUDO_CMD apk add --no-cache dsniff &> /dev/null
-      ;;
-    arch|manjaro)
-      $SUDO_CMD pacman -S --noconfirm dsniff &> /dev/null
-      ;;
-    opensuse*|sles)
-      $SUDO_CMD zypper install -y dsniff &> /dev/null
-      ;;
-    gentoo)
-      $SUDO_CMD emerge --ask=n net-analyzer/dsniff &> /dev/null
-      ;;
-    void)
-      $SUDO_CMD xbps-install -Sy dsniff &> /dev/null
-      ;;
-  esac
-  
-  return 0
-}
-
-
-# 获取用户输入的配置参数
-get_config_params() {
-  if [[ -z "$SERVER_ADDR" || -z "$SECRET" ]]; then
-    echo "请输入配置参数："
-    
-    if [[ -z "$SERVER_ADDR" ]]; then
-      read -p "服务器地址: " SERVER_ADDR
-    fi
-    
-    if [[ -z "$SECRET" ]]; then
-      read -p "密钥: " SECRET
-    fi
-    
-    if [[ -z "$SERVER_ADDR" || -z "$SECRET" ]]; then
-      echo "❌ 参数不完整，操作取消。"
-      exit 1
-    fi
-  fi
-}
-
-# 解析命令行参数
-while getopts "a:s:" opt; do
-  case $opt in
-    a) SERVER_ADDR="$OPTARG" ;;
-    s) SECRET="$OPTARG" ;;
-    *) echo "❌ 无效参数"; exit 1 ;;
-  esac
-done
-
-# 安装功能
-install_gost() {
-  echo "🚀 开始安装 GOST..."
-  get_config_params
-
-    # 检查并安装 tcpkill
-  check_and_install_tcpkill
-  
-
-  mkdir -p "$INSTALL_DIR"
-
-  # 停止并禁用已有服务
-  if systemctl list-units --full -all | grep -Fq "gost.service"; then
-    echo "🔍 检测到已存在的gost服务"
-    systemctl stop gost 2>/dev/null && echo "🛑 停止服务"
-    systemctl disable gost 2>/dev/null && echo "🚫 禁用自启"
-  fi
-
-  # 删除旧文件
-  [[ -f "$INSTALL_DIR/gost" ]] && echo "🧹 删除旧文件 gost" && rm -f "$INSTALL_DIR/gost"
-
-  # 下载 gost
-  echo "⬇️ 下载 gost 中..."
-  curl -L "$DOWNLOAD_URL" -o "$INSTALL_DIR/gost"
-  if [[ ! -f "$INSTALL_DIR/gost" || ! -s "$INSTALL_DIR/gost" ]]; then
-    echo "❌ 下载失败，请检查网络或下载链接。"
+fail() {
+    printf '安装中止 · %s\n' "$*" >&2
     exit 1
-  fi
-  chmod +x "$INSTALL_DIR/gost"
-  echo "✅ 下载完成"
-
-  # 打印版本
-  echo "🔎 gost 版本：$($INSTALL_DIR/gost -V)"
-
-  # 写入 config.json (安装时总是创建新的)
-  CONFIG_FILE="$INSTALL_DIR/config.json"
-  echo "📄 创建新配置: config.json"
-  cat > "$CONFIG_FILE" <<EOF
-{
-  "addr": "$SERVER_ADDR",
-  "secret": "$SECRET"
 }
-EOF
 
-  # 写入 gost.json
-  GOST_CONFIG="$INSTALL_DIR/gost.json"
-  if [[ -f "$GOST_CONFIG" ]]; then
-    echo "⏭️ 跳过配置文件: gost.json (已存在)"
-  else
-    echo "📄 创建新配置: gost.json"
-    cat > "$GOST_CONFIG" <<EOF
-{}
-EOF
-  fi
+service_ctl() {
+    timeout 45 systemctl "$@"
+}
 
-  # 加强权限
-  chmod 600 "$INSTALL_DIR"/*.json
+download() {
+    local name=$1 dest=$2
+    if [[ -n "$offline" ]]; then
+        cp -- "$offline/$name" "$dest"
+    else
+        curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 180 \
+            --retry 2 --retry-max-time 240 "$release/$name" -o "$dest"
+    fi
+}
 
-  # 创建 systemd 服务
-  SERVICE_FILE="/etc/systemd/system/gost.service"
-  cat > "$SERVICE_FILE" <<EOF
+verify_binary() {
+    local arch name expected
+    case "$(uname -m)" in
+        x86_64|amd64) arch=amd64 ;;
+        aarch64|arm64) arch=arm64 ;;
+        *) fail "目前支持 Linux amd64 和 arm64" ;;
+    esac
+    name=gost-$arch
+    printf '[1/4] 获取并校验 %s\n' "$name"
+    download SHA256SUMS "$stage/SHA256SUMS"
+    download "$name" "$stage/gost"
+    expected=$(awk -v name="$name" '$2==name {print $1}' "$stage/SHA256SUMS")
+    [[ $expected =~ ^[a-fA-F0-9]{64}$ ]] || fail "发布清单缺失或包含重复文件"
+    printf '%s  %s\n' "$expected" "$stage/gost" | sha256sum --check --status || fail "程序校验失败，原服务未改动"
+    chmod 755 "$stage/gost"
+    timeout 10 "$stage/gost" -V
+}
+
+check_owner() {
+    local fragment
+    fragment=$(service_ctl show -p FragmentPath --value gost.service) || fail "无法读取 systemd 服务信息"
+    [[ -z "$fragment" || "$fragment" == "$unit" ]] || fail "检测到其他来源的 gost.service，请先核对 $fragment"
+    if [[ -f "$unit" ]]; then
+        grep -Fxq "WorkingDirectory=$dir" "$unit" && grep -Fxq "ExecStart=$dir/gost" "$unit" \
+            || fail "现有 gost.service 使用了自定义工作目录或启动命令，保留现场"
+    fi
+    for path in "$dir" "$unit" "$dir/gost" "$dir/config.json" "$dir/gost.json" "$rollback"; do
+        [[ ! -L "$path" ]] || fail "路径 $path 为符号链接，请先核对"
+    done
+}
+
+write_service() {
+    if [[ ! -f "$unit" ]]; then
+        local tmp
+        tmp=$(mktemp "$unit.XXXXXX")
+        cat > "$tmp" <<EOF
 [Unit]
-Description=Gost Proxy Service
-After=network.target
+Description=Flit GOST Agent
+After=network-online.target
+Wants=network-online.target
 
 [Service]
-WorkingDirectory=$INSTALL_DIR
-ExecStart=$INSTALL_DIR/gost
+WorkingDirectory=$dir
+ExecStart=$dir/gost
 Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
 
 [Install]
 WantedBy=multi-user.target
 EOF
-
-  # 启动服务
-  systemctl daemon-reload
-  systemctl enable gost
-  systemctl start gost
-
-  # 检查状态
-  echo "🔄 检查服务状态..."
-  if systemctl is-active --quiet gost; then
-    echo "✅ 安装完成，gost服务已启动并设置为开机启动。"
-    echo "📁 配置目录: $INSTALL_DIR"
-    echo "🔧 服务状态: $(systemctl is-active gost)"
-  else
-    echo "❌ gost服务启动失败，请执行以下命令查看日志："
-    echo "journalctl -u gost -f"
-  fi
+        chmod 644 "$tmp"
+        mv -f -- "$tmp" "$unit"
+    fi
+    service_ctl daemon-reload
+    service_ctl enable gost.service
 }
 
-# 更新功能
-update_gost() {
-  echo "🔄 开始更新 GOST..."
-  
-  if [[ ! -d "$INSTALL_DIR" ]]; then
-    echo "❌ GOST 未安装，请先选择安装。"
-    return 1
-  fi
-  
-  echo "📥 使用下载地址: $DOWNLOAD_URL"
-  
-  # 检查并安装 tcpkill
-  check_and_install_tcpkill
-  
-  # 先下载新版本
-  echo "⬇️ 下载最新版本..."
-  curl -L "$DOWNLOAD_URL" -o "$INSTALL_DIR/gost.new"
-  if [[ ! -f "$INSTALL_DIR/gost.new" || ! -s "$INSTALL_DIR/gost.new" ]]; then
-    echo "❌ 下载失败。"
-    return 1
-  fi
-
-  # 停止服务
-  if systemctl list-units --full -all | grep -Fq "gost.service"; then
-    echo "🛑 停止 gost 服务..."
-    systemctl stop gost
-  fi
-
-  # 替换文件
-  mv "$INSTALL_DIR/gost.new" "$INSTALL_DIR/gost"
-  chmod +x "$INSTALL_DIR/gost"
-  
-  # 打印版本
-  echo "🔎 新版本：$($INSTALL_DIR/gost -V)"
-
-  # 重启服务
-  echo "🔄 重启服务..."
-  systemctl start gost
-  
-  echo "✅ 更新完成，服务已重新启动。"
+identity_state() {
+    (cd "$1" && timeout 15 ./gost -check)
 }
 
-# 卸载功能
-uninstall_gost() {
-  echo "🗑️ 开始卸载 GOST..."
-  
-  read -p "确认卸载 GOST 吗？此操作将删除所有相关文件 (y/N): " confirm
-  if [[ "$confirm" != "y" && "$confirm" != "Y" ]]; then
-    echo "❌ 取消卸载"
-    return 0
-  fi
-
-  # 停止并禁用服务
-  if systemctl list-units --full -all | grep -Fq "gost.service"; then
-    echo "🛑 停止并禁用服务..."
-    systemctl stop gost 2>/dev/null
-    systemctl disable gost 2>/dev/null
-  fi
-
-  # 删除服务文件
-  if [[ -f "/etc/systemd/system/gost.service" ]]; then
-    rm -f "/etc/systemd/system/gost.service"
-    echo "🧹 删除服务文件"
-  fi
-
-  # 删除安装目录
-  if [[ -d "$INSTALL_DIR" ]]; then
-    rm -rf "$INSTALL_DIR"
-    echo "🧹 删除安装目录: $INSTALL_DIR"
-  fi
-
-  # 重载 systemd
-  systemctl daemon-reload
-
-  echo "✅ 卸载完成"
+erase_snapshot() {
+    [[ "$rollback" == "$dir/.migration" && -f "$rollback/managed" ]] || return 1
+    rm -f -- "$rollback"/{gost,config.json,running,enabled,created-unit,created-data,managed,started}
+    rmdir -- "$rollback"
 }
 
-# 主逻辑
+restore() {
+    [[ -f "$rollback/managed" ]] || return 1
+    if [[ -f "$rollback/started" && "$mode" != --update ]]; then
+        local state
+        state=$(identity_state "$dir") || {
+            echo "暂时无法确认安全接入状态，保留现场。网络恢复后执行 bash install.sh --recover" >&2
+            return 1
+        }
+        if [[ "$state" == active ]]; then
+            echo "面板已启用新身份，旧凭据已失效。保留新版本，请检查 gost.service" >&2
+            return 1
+        fi
+        [[ "$state" == pending ]] || return 1
+    fi
+    if [[ -f "$unit" ]]; then
+        service_ctl stop gost.service || return 1
+        if [[ ! -f "$rollback/enabled" ]]; then
+            service_ctl disable gost.service || return 1
+        fi
+    fi
+    for item in gost config.json; do
+        if [[ -f "$rollback/$item" ]]; then
+            cp -p -- "$rollback/$item" "$dir/.$item.restore" || return 1
+            mv -f -- "$dir/.$item.restore" "$dir/$item" || return 1
+        else
+            rm -f -- "$dir/$item" || return 1
+        fi
+    done
+    if [[ -f "$rollback/created-unit" ]]; then rm -f -- "$unit" || return 1; fi
+    if [[ -f "$rollback/created-data" ]]; then rm -f -- "$dir/gost.json" || return 1; fi
+    service_ctl daemon-reload || return 1
+    if [[ -f "$rollback/running" ]]; then
+        service_ctl start gost.service && service_ctl is-active --quiet gost.service || return 1
+    fi
+    erase_snapshot || return 1
+    echo "已恢复原服务和管理配置，原有转发配置未改动"
+}
+
+finish() {
+    local result=$?
+    trap - EXIT INT TERM
+    if ((switching)); then
+        restore || echo "恢复未完成，备份仍在 $rollback" >&2
+    fi
+    if [[ -n "$stage" && "$stage" == "$dir"/.stage.* && -d "$stage" ]]; then
+        rm -f -- "$stage"/{gost,config.json,SHA256SUMS,gost.json}
+        rmdir -- "$stage" || true
+    fi
+    exit "$result"
+}
+
+snapshot() {
+    local backup
+    backup=$(mktemp -d "$dir/.snapshot.XXXXXXXX")
+    if service_ctl is-active --quiet gost.service; then touch "$backup/running"; fi
+    if service_ctl is-enabled --quiet gost.service; then touch "$backup/enabled"; fi
+    if [[ ! -f "$unit" ]]; then touch "$backup/created-unit"; fi
+    if [[ ! -f "$dir/gost.json" ]]; then touch "$backup/created-data"; fi
+    for item in config.json gost; do
+        if [[ -f "$dir/$item" ]]; then cp -p -- "$dir/$item" "$backup/"; fi
+    done
+    if [[ -f "$dir/gost.json" ]]; then
+        cp -- "$dir/gost.json" "$backup/gost.json"
+        chmod 600 "$backup/gost.json"
+        mv -f -- "$backup/gost.json" "$dir/gost.json.before-migration"
+    fi
+    printf '%s\n' "$mode" > "$backup/managed"
+    mv -T -- "$backup" "$rollback"
+    switching=1
+}
+
+install_agent() {
+    [[ ! -e "$rollback" ]] || fail "存在未完成的安装，请先执行 bash install.sh --recover"
+    if [[ -f "$dir/gost" || -f "$unit" || -f "$dir/config.json" ]]; then
+        [[ -f "$dir/config.json" && -s "$dir/gost.json" ]] || fail "原配置不完整，已停止以免覆盖"
+        echo "检测到已有节点，将保留节点 ID、业务端口和隧道配置。切换时现有连接可能中断"
+    fi
+    stage=$(mktemp -d "$dir/.stage.XXXXXXXX")
+    verify_binary
+    echo "[2/4] 检查节点身份、面板证书和转发配置"
+    if [[ "$mode" == --update ]]; then
+        [[ -f "$dir/config.json" ]] || fail "首次安装请使用面板的安装命令"
+        cp -- "$dir/config.json" "$stage/config.json"
+        [[ $(identity_state "$stage") == active ]] || fail "旧版节点请在面板点击“安全迁移”，使用该节点的专属命令"
+    else
+        local previous=()
+        if [[ -f "$dir/config.json" ]]; then previous=(-previous "$dir/config.json"); fi
+        (cd "$stage" && timeout 35 ./gost -enroll "${previous[@]}") || fail "注册失败，原服务未改动。请核对节点、接入地址和邀请有效期"
+    fi
+    if [[ -s "$dir/gost.json" ]]; then
+        cp -- "$dir/gost.json" "$stage/gost.json"
+    else
+        echo '{}' > "$stage/gost.json"
+    fi
+    (cd "$stage" && timeout 15 ./gost -C gost.json -O json >/dev/null) || fail "转发配置校验失败，原服务未改动"
+    if cmp -s "$stage/config.json" "$dir/config.json" && cmp -s "$stage/gost" "$dir/gost" && service_ctl is-active --quiet gost.service; then
+        echo "该节点已完成安装，无需重启"
+        return
+    fi
+    echo "[3/4] 备份并切换 gost.service"
+    snapshot
+    if [[ -f "$rollback/running" ]]; then service_ctl stop gost.service; fi
+    if [[ -f "$rollback/created-data" ]]; then mv -- "$stage/gost.json" "$dir/gost.json"; fi
+    mv -f -- "$stage/gost" "$dir/gost"
+    mv -f -- "$stage/config.json" "$dir/config.json"
+    chmod 600 "$dir/config.json" "$dir/gost.json"
+    write_service
+    touch "$rollback/started"
+    service_ctl start gost.service
+    echo "[4/4] 等待服务运行和面板确认"
+    local current
+    for ((i=0; i<15; i++)); do
+        if service_ctl is-active --quiet gost.service && current=$(identity_state "$dir") && [[ "$current" == active ]]; then
+            switching=0
+            erase_snapshot
+            echo "安全接入成功。原有隧道可继续与旧节点通信，请在面板确认在线和流量"
+            if ! command -v tcpkill >/dev/null; then echo "未找到可选工具 tcpkill，强制断开旧连接时可能需要安装 dsniff"; fi
+            return
+        fi
+        sleep 1
+    done
+    fail "节点未按时就绪"
+}
+
 main() {
-  # 如果提供了命令行参数，直接执行安装
-  if [[ -n "$SERVER_ADDR" && -n "$SECRET" ]]; then
-    install_gost
-    delete_self
-    exit 0
-  fi
-
-  # 显示交互式菜单
-  while true; do
-    show_menu
-    read -p "请输入选项 (1-5): " choice
-    
-    case $choice in
-      1)
-        install_gost
-        delete_self
-        exit 0
-        ;;
-      2)
-        update_gost
-        delete_self
-        exit 0
-        ;;
-      3)
-        uninstall_gost
-        delete_self
-        exit 0
-        ;;
-      4)
-        block_protocol
-        delete_self
-        exit 0
-        ;;
-      5)
-        echo "👋 退出脚本"
-        delete_self
-        exit 0
-        ;;
-      *)
-        echo "❌ 无效选项，请输入 1-5"
-        echo ""
-        ;;
+    if [[ "$mode" == --help || "$mode" == -h ]]; then
+        echo "安装与迁移请复制面板中的专属命令。可用 --status、--update、--recover、--uninstall，支持 --offline 发布目录"
+        return
+    fi
+    [[ "$EUID" == 0 && "$(uname -s)" == Linux ]] || fail "请以 root 身份在 Linux 上运行"
+    for tool in systemctl timeout flock sha256sum awk; do command -v "$tool" >/dev/null || fail "请先安装 $tool"; done
+    if [[ "$mode" == menu ]]; then
+        printf '%s\n' '1. 安装或迁移现有节点' '2. 更新已接入节点' '3. 查看状态' '4. 恢复中断的安装' '5. 卸载服务，保留转发配置'
+        read -rp "请选择操作 [1-5] " choice
+        case "$choice" in
+            1) echo "请到面板节点页，复制对应节点的安装或安全迁移命令，直接在本机执行"; return ;;
+            2) mode=--update ;;
+            3) mode=--status ;;
+            4) mode=--recover ;;
+            5) mode=--uninstall ;;
+            *) fail "无效选择" ;;
+        esac
+    fi
+    if (($#>1)); then
+        [[ $# == 3 && "$2" == --offline && -d "$3" ]] || fail "新版不再接受旧密钥，请复制面板生成的安装命令"
+        offline=$(cd "$3" && pwd -P)
+    fi
+    exec 9>/run/gost-install.lock
+    flock -n 9 || fail "另一个安装进程正在运行"
+    check_owner
+    trap finish EXIT
+    trap 'exit 130' INT TERM
+    case "$mode" in
+        --enroll|--update)
+            mkdir -p -- "$dir"
+            install_agent ;;
+        --status)
+            service_ctl status --no-pager gost.service
+            identity_state "$dir" ;;
+        --recover)
+            [[ -f "$rollback/managed" ]] || fail "没有待恢复的安装"
+            mode=$(<"$rollback/managed")
+            if [[ -f "$rollback/started" ]] && service_ctl is-active --quiet gost.service && [[ $(identity_state "$dir") == active ]]; then
+                erase_snapshot
+                echo "新版本已运行，完成清理"
+            else
+                restore || fail "无法自动恢复，请检查网络和服务日志"
+            fi ;;
+        --uninstall)
+            [[ -f "$unit" && ! -e "$rollback" ]] || fail "无可卸载服务或安装尚未完成"
+            read -rp "停止服务并删除程序和管理凭据，保留 gost.json。确认请输入 YES " answer
+            [[ "$answer" == YES ]] || return 0
+            service_ctl disable --now gost.service
+            rm -f -- "$unit" "$dir/gost" "$dir/config.json"
+            service_ctl daemon-reload
+            echo "已卸载，请在面板吊销旧凭据" ;;
+        *) fail "未知操作，请使用 --help" ;;
     esac
-  done
 }
 
-# 执行主函数
-main
+main "$@"

@@ -93,6 +93,7 @@ public class WebSocketServer extends TextWebSocketHandler implements SubProtocol
             send(session, "{\"type\":\"ready\"}");
         }
         broadcast(agent.nodeId(), "status", 1);
+        broadcast(agent.nodeId(), "management", agent.legacy() ? "legacy" : "mtls");
     }
 
     private UpdateWrapper<Node> forNode(AgentIdentity agent) {

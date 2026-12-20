@@ -3,6 +3,7 @@ package com.admin.entity;
 import java.io.Serializable;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
+import com.baomidou.mybatisplus.annotation.TableField;
 
 /**
  * <p>
@@ -21,6 +22,9 @@ public class Node extends BaseEntity {
     private String name;
 
     private String secret;
+
+    @TableField(exist = false)
+    private String management;
 
     private String ip;
 
