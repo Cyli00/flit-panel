@@ -95,7 +95,7 @@ jobs:
               -e MAVEN_USER_HOME=/m2 -e MAVEN_CONFIG=/m2 -e MAVEN_OPTS=-Duser.home=/tmp \
               -v "$stage/cache:/m2" -v "$PWD/springboot-backend:/app" -w /app "$@"
           }
-          build "$BUILD_IMAGE" timeout 900 ./mvnw -B -ntp -Dmaven.repo.local=/m2 verify -Dtest='PasswordUtilTest,LogAspectMaskTest'
+          build "$BUILD_IMAGE" timeout 900 ./mvnw -B -ntp -Dmaven.repo.local=/m2 verify
           docker network create --internal "$net"
           cleanup() {
             docker stop -t 15 "$db" >/dev/null || true
