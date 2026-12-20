@@ -206,7 +206,7 @@ func Open(path string) (*Client, error) {
 	return c, nil
 }
 
-func Enroll(ctx context.Context, in io.Reader, previous, target string) error {
+func Enroll(ctx context.Context, in io.Reader, previous, target, pinnedCA string) error {
 	var grant struct {
 		Endpoint
 		Token    string `json:"token"`
@@ -219,6 +219,9 @@ func Enroll(ctx context.Context, in io.Reader, previous, target string) error {
 	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(data)))
 	if err != nil || json.Unmarshal(raw, &grant) != nil || len(grant.Token) != 43 {
 		return errors.New("安装凭据格式无效，请重新复制完整的安装命令")
+	}
+	if pinnedCA != "" && pinnedCA != grant.Fingerprint {
+		return errors.New("安装命令和注册凭据的 CA 指纹不一致")
 	}
 	var prior struct {
 		identity

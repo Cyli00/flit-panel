@@ -126,7 +126,7 @@ func manageIdentity(enroll, check, renew bool, previous string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 	if enroll {
-		return agent.Enroll(ctx, os.Stdin, previous, "config.json")
+		return agent.Enroll(ctx, os.Stdin, previous, "config.json", os.Getenv("FLIT_CA_SHA256"))
 	}
 	c, err := agent.Open("config.json")
 	if err != nil {
