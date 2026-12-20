@@ -18,7 +18,7 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
-import org.springframework.boot.web.server.LocalServerPort;
+import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -740,6 +740,15 @@ class PanelIT {
     }
 
     @Test
+    void unknownRoutesKeepTheirHttpStatus() {
+        var missing = rest.getForEntity("/missing-panel-route", String.class);
+        assertEquals(404, missing.getStatusCode().value());
+        var method = rest.postForEntity("/flow/test", "{}", String.class);
+        assertEquals(405, method.getStatusCode().value());
+        assertTrue(method.getHeaders().getAllow().contains(org.springframework.http.HttpMethod.GET));
+    }
+
+    @Test
     void composeHealthProbeIsAvailableOnlyOnPanelPort() {
         var health = rest.getForEntity("/flow/test", String.class);
         assertEquals(200, health.getStatusCode().value());
@@ -751,12 +760,12 @@ class PanelIT {
     @Test
     void panelAndLegacyPortsAreIsolated() {
         String query = "/flow/upload?secret=" + NODE_SECRET;
-        assertEquals(403, rest.postForEntity(query, "{}", String.class).getStatusCodeValue());
+        assertEquals(403, rest.postForEntity(query, "{}", String.class).getStatusCode().value());
         String legacy = "http://127.0.0.1:" + LEGACY_PORT;
-        assertEquals(403, rest.postForEntity(legacy + "/api/v1/node/list", "{}", String.class).getStatusCodeValue());
+        assertEquals(403, rest.postForEntity(legacy + "/api/v1/node/list", "{}", String.class).getStatusCode().value());
         assertEquals(400, rest.postForEntity(legacy + query,
-                new HttpEntity<>("{}", jsonHeaders()), String.class).getStatusCodeValue());
-        assertEquals(403, rest.postForEntity(legacy + "/agent/enroll", "{}", String.class).getStatusCodeValue());
+                new HttpEntity<>("{}", jsonHeaders()), String.class).getStatusCode().value());
+        assertEquals(403, rest.postForEntity(legacy + "/agent/enroll", "{}", String.class).getStatusCode().value());
     }
 
     @Test
@@ -946,7 +955,7 @@ class PanelIT {
             LiveAgent.tcpRoundTrip(18000, echo);
             LiveAgent.udpRoundTrip(18000, udp);
             String old = "http://127.0.0.1:" + LEGACY_PORT + "/flow/config?secret=" + inSecret;
-            assertEquals(403, rest.postForEntity(old, "{}", String.class).getStatusCodeValue());
+            assertEquals(403, rest.postForEntity(old, "{}", String.class).getStatusCode().value());
             for (int attempt = 0; attempt < 60 && jdbc.queryForObject(
                     "SELECT COUNT(*) FROM flow_receipt WHERE forward_id=?", Integer.class, forwardId) < 2; attempt++) {
                 Thread.sleep(200);
@@ -1009,7 +1018,7 @@ class PanelIT {
     private WebSocketSession monitor(String ticket, TextWebSocketHandler handler) throws Exception {
         WebSocketHttpHeaders headers = new WebSocketHttpHeaders();
         headers.setSecWebSocketProtocol(List.of("flit.monitor.v1", ticket));
-        return new StandardWebSocketClient().doHandshake(handler, headers,
+        return new StandardWebSocketClient().execute(handler, headers,
                 URI.create("ws://127.0.0.1:" + port + "/system-info?type=0")).get(5, TimeUnit.SECONDS);
     }
 
@@ -1072,7 +1081,7 @@ class PanelIT {
                 assertEquals(403, denied.getResponse().statusCode());
             }
             assertThrows(ExecutionException.class, () -> new StandardWebSocketClient()
-                    .doHandshake(new TextWebSocketHandler(), "ws://127.0.0.1:" + port
+                    .execute(new TextWebSocketHandler(), "ws://127.0.0.1:" + port
                             + "/system-info?type=0&secret=" + token).get(5, TimeUnit.SECONDS));
         } finally {
             first.close();
