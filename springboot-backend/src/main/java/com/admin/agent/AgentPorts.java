@@ -45,6 +45,15 @@ public final class AgentPorts implements WebServerFactoryCustomizer<TomcatServle
         return port == legacy;
     }
 
+    static Connector legacyListener(int port) {
+        Connector listener = new Connector();
+        if (!listener.setProperty("bindOnInit", "false")) {
+            throw new IllegalStateException("旧协议端口无法配置为随服务停止释放");
+        }
+        listener.setPort(port);
+        return listener;
+    }
+
     public Instant cutoff() {
         return cutoff;
     }
@@ -73,8 +82,7 @@ public final class AgentPorts implements WebServerFactoryCustomizer<TomcatServle
             connector.setSecure(true);
             factory.addAdditionalConnectors(connector);
             if (Instant.now().isBefore(cutoff)) {
-                legacyConnector = new Connector();
-                legacyConnector.setPort(legacy);
+                legacyConnector = legacyListener(legacy);
                 factory.addAdditionalConnectors(legacyConnector);
             }
         } catch (Exception e) {
