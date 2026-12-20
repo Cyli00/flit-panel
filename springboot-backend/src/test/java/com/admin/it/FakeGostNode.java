@@ -58,9 +58,13 @@ public class FakeGostNode extends TextWebSocketHandler {
     }
 
     /** 以节点身份主动发一条消息（不带 requestId，面板会转发给管理端连接） */
+    private String encrypt(String text) {
+        return JSON.toJSONString(Map.of("encrypted", true, "data", crypto.encrypt(text)));
+    }
+
     public void sendRaw(String text) throws Exception {
         synchronized (this) {
-            session.sendMessage(new TextMessage(text));
+            session.sendMessage(new TextMessage(encrypt(text)));
         }
     }
 
@@ -111,7 +115,7 @@ public class FakeGostNode extends TextWebSocketHandler {
         reply.put("type", type + "Response");
         reply.put("requestId", requestId);
         reply.put("message", failWith.getOrDefault(type, "OK"));
-        String text = reply.toJSONString();
+        String text = encrypt(reply.toJSONString());
 
         Long delay = delayNext.remove(type);
         if (delay != null) {

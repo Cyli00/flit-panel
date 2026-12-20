@@ -4,10 +4,7 @@ package com.admin.config;
 import com.admin.common.utils.AdminSocketTickets;
 import com.admin.common.utils.JwtUtil;
 import com.admin.common.utils.TokenAuthChecker;
-import com.admin.entity.Node;
-import com.admin.service.NodeService;
-import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
-import lombok.extern.slf4j.Slf4j;
+import com.admin.agent.AgentIdentity;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.server.ServerHttpRequest;
 import org.springframework.web.socket.WebSocketHttpHeaders;
@@ -17,17 +14,12 @@ import org.springframework.web.socket.WebSocketHandler;
 import org.springframework.web.socket.server.support.HttpSessionHandshakeInterceptor;
 
 import javax.annotation.Resource;
-import java.net.InetSocketAddress;
 import java.util.Map;
 import java.util.Objects;
 
 
 @Configuration
-@Slf4j
 public class WebSocketInterceptor extends HttpSessionHandshakeInterceptor {
-
-    @Resource
-    NodeService nodeService;
 
     @Resource
     TokenAuthChecker tokenAuthChecker;
@@ -50,21 +42,17 @@ public class WebSocketInterceptor extends HttpSessionHandshakeInterceptor {
         String tls = serverHttpRequest.getServletRequest().getParameter("tls");
         String socks = serverHttpRequest.getServletRequest().getParameter("socks");
         if (Objects.equals(type, "1")) {
-            // 不在日志里输出节点密钥
-            log.info("节点连接请求 type: {} - version: {} - IP: {}", type, version, getClientIp(request));
-            Node node = nodeService.getOne(new QueryWrapper<Node>().eq("secret", secret));
-            if (node == null) {
-                log.info("节点验证失败：未找到匹配的secret");
+            Object value = serverHttpRequest.getServletRequest().getAttribute(AgentIdentity.ATTRIBUTE);
+            if (!(value instanceof AgentIdentity identity) || version == null || !version.matches("[a-zA-Z0-9._-]{1,64}")
+                    || !flag(http) || !flag(tls) || !flag(socks)) {
                 return false;
             }
-            attributes.put("id", node.getId());
-            attributes.put("nodeSecret", secret);
+            attributes.put("id", identity.nodeId());
+            attributes.put(AgentIdentity.ATTRIBUTE, identity);
             attributes.put("nodeVersion", version);
             attributes.put("http",http);
             attributes.put("tls",tls);
             attributes.put("socks",socks);
-            log.info("节点 {} 通过验证，版本: {}", node.getId(), version);
-            // 不在这里更新状态，等到连接建立后再统一更新
         } else {
             if (!"0".equals(type) || secret != null) {
                 return false;
@@ -86,13 +74,8 @@ public class WebSocketInterceptor extends HttpSessionHandshakeInterceptor {
         return true;
     }
 
-    public String getClientIp(ServerHttpRequest request) {
-        InetSocketAddress remoteAddress = request.getRemoteAddress();
-        if (remoteAddress != null) {
-            return remoteAddress.getAddress().getHostAddress();
-        }
-        return null;
+    private boolean flag(String value) {
+        return "0".equals(value) || "1".equals(value);
     }
-
 
 }

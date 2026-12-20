@@ -7,6 +7,8 @@ import com.admin.common.dto.NodeDto;
 import com.admin.common.dto.NodeUpdateDto;
 import com.admin.common.lang.R;
 import com.admin.common.utils.AdminSocketTickets;
+import com.admin.agent.AgentEnrollment;
+import com.admin.common.utils.WebSocketServer;
 import javax.annotation.Resource;
 import javax.servlet.http.HttpServletResponse;
 import org.springframework.validation.annotation.Validated;
@@ -70,10 +72,25 @@ public class NodeController extends BaseController {
         return nodeService.deleteNode(id);
     }
 
+    @Resource
+    private AgentEnrollment enrollment;
+
+    @RequireRole
+    @PostMapping("/revoke")
+    public R revoke(@RequestBody Map<String, Long> params) {
+        Long id = params.get("id");
+        if (id == null || id < 1 || !enrollment.revoke(id)) {
+            return R.err("节点不存在");
+        }
+        WebSocketServer.disconnectNode(id);
+        return R.ok();
+    }
+
     @LogAnnotation
     @RequireRole
     @PostMapping("/install")
-    public R getInstallCommand(@RequestBody Map<String, Object> params) {
+    public R getInstallCommand(@RequestBody Map<String, Object> params, HttpServletResponse response) {
+        response.setHeader("Cache-Control", "no-store");
         Long id = Long.valueOf(params.get("id").toString());
         return nodeService.getInstallCommand(id);
     }

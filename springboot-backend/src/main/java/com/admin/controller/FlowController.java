@@ -1,17 +1,15 @@
 package com.admin.controller;
 
-import com.admin.common.aop.LogAnnotation;
 import com.admin.common.dto.FlowDto;
 import com.admin.common.dto.GostConfigDto;
-import com.admin.common.lang.R;
 import com.admin.common.task.CheckGostConfigAsync;
-import com.admin.common.utils.AESCrypto;
+import com.admin.agent.AgentIdentity;
+import org.springframework.http.ResponseEntity;
 import com.admin.common.utils.GostUtil;
 import com.admin.common.dto.GostDto;
 import com.admin.common.utils.ForwardLocks;
 import com.admin.entity.*;
 import com.alibaba.fastjson.JSON;
-import com.alibaba.fastjson.JSONObject;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import org.springframework.web.bind.annotation.*;
@@ -23,7 +21,6 @@ import java.util.Date;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.stream.Collectors;
 
 /**
  * 流量上报控制器
@@ -61,160 +58,56 @@ public class FlowController extends BaseController {
     private static final ConcurrentHashMap<String, Object> TUNNEL_LOCKS = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, Object> FORWARD_LOCKS = new ConcurrentHashMap<>();
 
-    // 缓存加密器实例，避免重复创建
-    private static final ConcurrentHashMap<String, AESCrypto> CRYPTO_CACHE = new ConcurrentHashMap<>();
-
     @Resource
     CheckGostConfigAsync checkGostConfigAsync;
 
-    /**
-     * 加密消息包装器
-     */
-    public static class EncryptedMessage {
-        private boolean encrypted;
-        private String data;
-        private Long timestamp;
-
-        // getters and setters
-        public boolean isEncrypted() {
-            return encrypted;
-        }
-
-        public void setEncrypted(boolean encrypted) {
-            this.encrypted = encrypted;
-        }
-
-        public String getData() {
-            return data;
-        }
-
-        public void setData(String data) {
-            this.data = data;
-        }
-
-        public Long getTimestamp() {
-            return timestamp;
-        }
-
-        public void setTimestamp(Long timestamp) {
-            this.timestamp = timestamp;
-        }
-    }
-
     @PostMapping("/config")
-    @LogAnnotation
-    public String config(@RequestBody String rawData, String secret) {
-        Node node = nodeService.getOne(new QueryWrapper<Node>().eq("secret", secret));
-        if (node == null) return SUCCESS_RESPONSE;
-
+    public ResponseEntity<String> config(@RequestBody String rawData,
+                                         @RequestAttribute(AgentIdentity.ATTRIBUTE) AgentIdentity identity) {
+        GostConfigDto config;
         try {
-            // 尝试解密数据
-            String decryptedData = decryptIfNeeded(rawData, secret);
-
-            // 解析为GostConfigDto
-            GostConfigDto gostConfigDto = JSON.parseObject(decryptedData, GostConfigDto.class);
-            checkGostConfigAsync.cleanNodeConfigs(node.getId().toString(), gostConfigDto);
-
-            log.info("🔓 节点 {} 配置数据接收成功{}", node.getId(), isEncryptedMessage(rawData) ? "（已解密）" : "");
-
-        } catch (Exception e) {
-            log.error("处理节点 {} 配置数据失败: {}", node.getId(), e.getMessage());
+            config = JSON.parseObject(identity.decode(rawData), GostConfigDto.class);
+        } catch (RuntimeException e) {
+            return ResponseEntity.badRequest().build();
         }
-
-        return SUCCESS_RESPONSE;
+        if (config == null) {
+            return ResponseEntity.badRequest().build();
+        }
+        checkGostConfigAsync.cleanNodeConfigs(Long.toString(identity.nodeId()), config);
+        return ResponseEntity.ok(SUCCESS_RESPONSE);
     }
 
     @RequestMapping("/test")
-    @LogAnnotation
     public String test() {
         return "test";
     }
 
-    /**
-     * 处理流量数据上报
-     *
-     * @param rawData 原始数据（可能是加密的）
-     * @param secret  节点密钥
-     * @return 处理结果
-     */
-    @RequestMapping("/upload")
-    @LogAnnotation
-    public String uploadFlowData(@RequestBody String rawData, String secret) {
-        // 1. 验证节点权限
-        if (!isValidNode(secret)) {
-            return SUCCESS_RESPONSE;
-        }
-
-        // 2. 尝试解密数据
-        String decryptedData = decryptIfNeeded(rawData, secret);
-
-        // 3. 解析为FlowDto列表
-        FlowDto flowDataList = JSONObject.parseObject(decryptedData, FlowDto.class);
-        if (Objects.equals(flowDataList.getN(), "web_api")) {
-            return SUCCESS_RESPONSE;
-        }
-
-        // 记录日志
-        log.info("节点上报流量数据{}", flowDataList);
-        // 4. 处理流量数据
-        return processFlowData(flowDataList);
-    }
-
-    /**
-     * 检测消息是否为加密格式
-     */
-    private boolean isEncryptedMessage(String data) {
+    @PostMapping("/upload")
+    public ResponseEntity<String> uploadFlowData(@RequestBody String rawData,
+                                                 @RequestAttribute(AgentIdentity.ATTRIBUTE) AgentIdentity identity) {
+        FlowDto report;
         try {
-            JSONObject json = JSON.parseObject(data);
-            return json.getBooleanValue("encrypted");
-        } catch (Exception e) {
-            return false;
+            report = JSON.parseObject(identity.decode(rawData), FlowDto.class);
+        } catch (RuntimeException e) {
+            return ResponseEntity.badRequest().build();
         }
-    }
-
-    /**
-     * 根据需要解密数据
-     */
-    private String decryptIfNeeded(String rawData, String secret) {
-        if (rawData == null || rawData.trim().isEmpty()) {
-            throw new IllegalArgumentException("数据不能为空");
+        if (report == null || report.getN() == null || report.getU() == null || report.getD() == null
+                || report.getD() < 0 || report.getU() < 0) {
+            return ResponseEntity.badRequest().build();
         }
-
-        try {
-            // 尝试解析为加密消息格式
-            EncryptedMessage encryptedMessage = JSON.parseObject(rawData, EncryptedMessage.class);
-
-            if (encryptedMessage.isEncrypted() && encryptedMessage.getData() != null) {
-                // 获取或创建加密器
-                AESCrypto crypto = getOrCreateCrypto(secret);
-                if (crypto == null) {
-                    log.info("⚠️ 收到加密消息但无法创建解密器，使用原始数据");
-                    return rawData;
-                }
-
-                // 解密数据
-                String decryptedData = crypto.decryptString(encryptedMessage.getData());
-                return decryptedData;
-            }
-        } catch (Exception e) {
-            // 解析失败，可能是非加密格式，直接返回原始数据
-            log.info("数据未加密或解密失败，使用原始数据: {}", e.getMessage());
+        if ("web_api".equals(report.getN())) {
+            return ResponseEntity.ok(SUCCESS_RESPONSE);
         }
-
-        return rawData;
-    }
-
-    /**
-     * 获取或创建加密器实例
-     */
-    private AESCrypto getOrCreateCrypto(String secret) {
-        return CRYPTO_CACHE.computeIfAbsent(secret, AESCrypto::create);
+        if (!report.getN().matches("[1-9][0-9]{0,17}_[1-9][0-9]{0,17}_[0-9]{1,18}(_(tcp|udp|tls))?")) {
+            return ResponseEntity.badRequest().build();
+        }
+        return processFlowData(report, identity.nodeId());
     }
 
     /**
      * 处理流量数据的核心逻辑
      */
-    private String processFlowData(FlowDto flowDataList) {
+    private ResponseEntity<String> processFlowData(FlowDto flowDataList, long nodeId) {
         String[] serviceIds = parseServiceName(flowDataList.getN());
         String forwardId = serviceIds[0];
         String userId = serviceIds[1];
@@ -222,8 +115,17 @@ public class FlowController extends BaseController {
 
         Forward forward = forwardService.getById(forwardId);
 
-        // 获取流量计费类型
-        int flowType = getFlowType(forward);
+        if (forward == null || !forward.getUserId().toString().equals(userId)) {
+            return ResponseEntity.status(403).build();
+        }
+        Tunnel tunnel = tunnelService.getById(forward.getTunnelId());
+        boolean exit = flowDataList.getN().endsWith("_tls");
+        if (tunnel == null || (exit && !Objects.equals(tunnel.getType(), 2))
+                || !Objects.equals(exit ? tunnel.getOutNodeId() : tunnel.getInNodeId(), nodeId)
+                || !buildServiceNameForForward(forward).equals(buildServiceName(forwardId, userId, userTunnelId))) {
+            return ResponseEntity.status(403).build();
+        }
+        int flowType = tunnel.getFlow();
 
         //  处理流量倍率及单双向计算
         FlowDto flowStats = filterFlowData(flowDataList, forward, flowType);
@@ -240,7 +142,7 @@ public class FlowController extends BaseController {
             checkUserTunnelRelatedLimits(userTunnelId, name, userId);
         }
 
-        return SUCCESS_RESPONSE;
+        return ResponseEntity.ok(SUCCESS_RESPONSE);
     }
 
     private void checkUserRelatedLimits(String userId, String name) {
@@ -373,14 +275,6 @@ public class FlowController extends BaseController {
         return flowDto;
     }
 
-    private int getFlowType(Forward forward) {
-        int defaultFlowType = 2;
-        if (forward == null) return defaultFlowType;
-        Tunnel tunnel = tunnelService.getById(forward.getTunnelId());
-        if (tunnel == null) return defaultFlowType;
-        return tunnel.getFlow();
-    }
-
     private void updateForwardFlow(String forwardId, FlowDto flowStats) {
         // 对相同转发的流量更新进行同步，避免并发覆盖
         synchronized (getForwardLock(forwardId)) {
@@ -431,11 +325,6 @@ public class FlowController extends BaseController {
 
     private Object getForwardLock(String forwardId) {
         return FORWARD_LOCKS.computeIfAbsent(forwardId, k -> new Object());
-    }
-
-    private boolean isValidNode(String secret) {
-        int nodeCount = nodeService.count(new QueryWrapper<Node>().eq("secret", secret));
-        return nodeCount > 0;
     }
 
     private String[] parseServiceName(String serviceName) {
