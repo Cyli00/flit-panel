@@ -14,14 +14,14 @@ import com.admin.entity.ViteConfig;
 import com.admin.mapper.NodeMapper;
 import com.admin.mapper.TunnelMapper;
 import com.admin.service.NodeService;
-import com.admin.service.TunnelService;
 import com.admin.service.ViteConfigService;
 import com.alibaba.fastjson2.JSONObject;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import org.springframework.beans.BeanUtils;
-import org.springframework.context.annotation.Lazy;
+import org.springframework.transaction.support.TransactionTemplate;
+import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import org.springframework.stereotype.Service;
 import org.springframework.beans.factory.annotation.Value;
 
@@ -74,8 +74,7 @@ public class NodeServiceImpl extends ServiceImpl<NodeMapper, Node> implements No
     private TunnelMapper tunnelMapper;
 
     @Resource
-    @Lazy
-    private TunnelService tunnelService;
+    private TransactionTemplate transactions;
 
     @Resource
     ViteConfigService viteConfigService;
@@ -133,6 +132,7 @@ public class NodeServiceImpl extends ServiceImpl<NodeMapper, Node> implements No
             return R.err(ERROR_NODE_NOT_FOUND);
         }
 
+        Node updateNode = buildUpdateNode(nodeUpdateDto);
         //1.1 如果节点在线 且传入更新的 http/tls/socks 任意一项与数据库不一致，则通过 WS 通知节点更新设置
         boolean online = node.getStatus() != null && node.getStatus() == 1;
         Integer newHttp = nodeUpdateDto.getHttp();
@@ -145,9 +145,9 @@ public class NodeServiceImpl extends ServiceImpl<NodeMapper, Node> implements No
 
         if (online && (httpChanged || tlsChanged || socksChanged)) {
             JSONObject req = new JSONObject();
-            req.put("http", newHttp);
-            req.put("tls", newTls);
-            req.put("socks", newSocks);
+            req.put("http", httpChanged ? newHttp : node.getHttp());
+            req.put("tls", tlsChanged ? newTls : node.getTls());
+            req.put("socks", socksChanged ? newSocks : node.getSocks());
 
             GostDto gostResult = WebSocketServer.send_msg(node.getId(), req, "SetProtocol");
             if (!Objects.equals(gostResult.getMsg(), "OK")){
@@ -156,29 +156,14 @@ public class NodeServiceImpl extends ServiceImpl<NodeMapper, Node> implements No
         }
 
 
-        // 2. 构建更新对象并执行更新
-        Node updateNode = buildUpdateNode(nodeUpdateDto);
-        boolean result = this.updateById(updateNode);
-
-        // 更新隧道入口ip
-        List<Tunnel> inNodeId = tunnelService.list(new QueryWrapper<Tunnel>().eq("in_node_id", updateNode.getId()));
-        if (!inNodeId.isEmpty()) {
-            for (Tunnel tunnel : inNodeId) {
-                tunnel.setInIp(updateNode.getIp());
-            }
-            tunnelService.updateBatchById(inNodeId);
-        }
-
-        // 更新服务器出口ip
-        List<Tunnel> outNodeId = tunnelService.list(new QueryWrapper<Tunnel>().eq("out_node_id", updateNode.getId()));
-        if (!outNodeId.isEmpty()) {
-            for (Tunnel tunnel : outNodeId) {
-                tunnel.setOutIp(updateNode.getServerIp());
-            }
-            tunnelService.updateBatchById(outNodeId);
-        }
-
-        return result ? R.ok(SUCCESS_UPDATE_MSG) : R.err(ERROR_UPDATE_MSG);
+        return transactions.execute(status -> {
+            if (!this.updateById(updateNode)) return R.err(ERROR_UPDATE_MSG);
+            tunnelMapper.update(null, new UpdateWrapper<Tunnel>().eq("in_node_id", updateNode.getId())
+                    .set("in_ip", updateNode.getIp()));
+            tunnelMapper.update(null, new UpdateWrapper<Tunnel>().eq("out_node_id", updateNode.getId())
+                    .set("out_ip", updateNode.getServerIp()));
+            return R.ok(SUCCESS_UPDATE_MSG);
+        });
     }
 
     /**
