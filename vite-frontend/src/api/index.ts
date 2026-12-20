@@ -1,4 +1,18 @@
-import Network from './network';
+import axios from "axios";
+
+import Network from "./network";
+
+export interface SubscriptionStatus {
+  active: boolean;
+  revision: number;
+  token?: string;
+}
+
+export const manageSubscription = (action: "status" | "issue" | "revoke", revision?: number) =>
+  Network.post<SubscriptionStatus>("/user/subscription", { action, revision });
+
+export const subscriptionEndpoint = () =>
+  new URL(axios.getUri({ url: "/open_api/sub_store" }), window.location.href).href;
 
 // 登陆相关接口
 export interface LoginData {
