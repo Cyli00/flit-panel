@@ -1,13 +1,11 @@
 package com.admin.controller;
 
 import com.admin.common.dto.FlowDto;
+import com.admin.service.QuotaEnforcer;
 import com.admin.common.dto.GostConfigDto;
 import com.admin.common.task.CheckGostConfigAsync;
 import com.admin.agent.AgentIdentity;
 import org.springframework.http.ResponseEntity;
-import com.admin.common.utils.GostUtil;
-import com.admin.common.dto.GostDto;
-import com.admin.common.utils.ForwardLocks;
 import com.admin.entity.*;
 import com.alibaba.fastjson.JSON;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
@@ -17,8 +15,6 @@ import lombok.extern.slf4j.Slf4j;
 
 import javax.annotation.Resource;
 import java.math.BigDecimal;
-import java.util.Date;
-import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -51,7 +47,8 @@ public class FlowController extends BaseController {
     // 常量定义
     private static final String SUCCESS_RESPONSE = "ok";
     private static final String DEFAULT_USER_TUNNEL_ID = "0";
-    private static final long BYTES_TO_GB = 1024L * 1024L * 1024L;
+    @Resource
+    private QuotaEnforcer quotaEnforcer;
 
     // 用于同步相同用户和隧道的流量更新操作
     private static final ConcurrentHashMap<String, Object> USER_LOCKS = new ConcurrentHashMap<>();
@@ -135,113 +132,10 @@ public class FlowController extends BaseController {
         updateUserFlow(userId, flowStats);
         updateUserTunnelFlow(userTunnelId, flowStats);
 
-        // 7. 检查和服务暂停操作
-        String name = buildServiceName(forwardId, userId, userTunnelId);
-        if (!Objects.equals(userTunnelId, DEFAULT_USER_TUNNEL_ID)) { // 非管理员的转发需要检测流量限制
-            checkUserRelatedLimits(userId, name);
-            checkUserTunnelRelatedLimits(userTunnelId, name, userId);
+        if (!DEFAULT_USER_TUNNEL_ID.equals(userTunnelId)) {
+            quotaEnforcer.check(forward.getUserId(), Integer.valueOf(userTunnelId));
         }
-
         return ResponseEntity.ok(SUCCESS_RESPONSE);
-    }
-
-    private void checkUserRelatedLimits(String userId, String name) {
-
-        // 重新查询用户以获取最新的流量数据
-        User updatedUser = userService.getById(userId);
-        if (updatedUser == null) return;
-
-        // 检查用户总流量限制
-        long userFlowLimit = updatedUser.getFlow() * BYTES_TO_GB;
-        long userCurrentFlow = updatedUser.getInFlow() + updatedUser.getOutFlow();
-        if (userFlowLimit < userCurrentFlow) {
-            pauseAllUserServices(userId, name);
-            return;
-        }
-
-        // 检查用户到期时间
-        if (updatedUser.getExpTime() != null && updatedUser.getExpTime() <= new Date().getTime()) {
-            pauseAllUserServices(userId, name);
-            return;
-        }
-
-        // 检查用户状态
-        if (updatedUser.getStatus() != 1) {
-            pauseAllUserServices(userId, name);
-        }
-    }
-
-    public void pauseAllUserServices(String userId, String name) {
-        List<Forward> forwardList = forwardService.list(new QueryWrapper<Forward>().eq("user_id", userId));
-        pauseService(forwardList, name);
-    }
-
-    public void checkUserTunnelRelatedLimits(String userTunnelId, String name, String userId) {
-
-        UserTunnel userTunnel = userTunnelService.getById(userTunnelId);
-        if (userTunnel == null) return;
-        long flow = userTunnel.getInFlow() + userTunnel.getOutFlow();
-        if (flow >= userTunnel.getFlow() *  BYTES_TO_GB) {
-            pauseSpecificForward(userTunnel.getTunnelId(), name, userId);
-            return;
-        }
-
-        if (userTunnel.getExpTime() != null && userTunnel.getExpTime() <= System.currentTimeMillis()) {
-            pauseSpecificForward(userTunnel.getTunnelId(), name, userId);
-            return;
-        }
-
-        if (userTunnel.getStatus() != 1) {
-            pauseSpecificForward(userTunnel.getTunnelId(), name, userId);
-        }
-
-
-    }
-
-    private void pauseSpecificForward(Integer tunnelId, String name, String userId) {
-        List<Forward> forwardList = forwardService.list(new QueryWrapper<Forward>().eq("tunnel_id", tunnelId).eq("user_id", userId));
-        pauseService(forwardList, name);
-    }
-
-    public void pauseService(List<Forward> forwardList, String name) {
-        for (Forward listed : forwardList) {
-            synchronized (ForwardLocks.of(listed.getId())) {
-                // 拿锁后重新读取，避免用列表里的旧数据覆盖并发编辑的结果
-                Forward forward = forwardService.getById(listed.getId());
-                if (forward == null) {
-                    continue;
-                }
-                Tunnel tunnel = tunnelService.getById(forward.getTunnelId());
-                if (tunnel != null) {
-                    // 每条转发在节点上的服务名都不同（转发ID_用户ID_用户隧道ID），
-                    // 必须按这条转发自己的信息拼接，不能复用触发告警的那一条的 name
-                    String serviceName = buildServiceNameForForward(forward);
-                    GostDto inResult = GostUtil.PauseService(tunnel.getInNodeId(), serviceName);
-                    GostDto outResult = null;
-                    if (tunnel.getType() == 2) {
-                        outResult = GostUtil.PauseRemoteService(tunnel.getOutNodeId(), serviceName);
-                    }
-                    // 节点离线或执行失败时不改状态：库里仍是运行中，节点下次上报流量时会再次触发暂停
-                    if (!isPauseApplied(inResult) || (outResult != null && !isPauseApplied(outResult))) {
-                        log.warn("超限暂停转发 {} 失败：入口[{}] 出口[{}]，保持原状态等待下次重试", forward.getId(),
-                                inResult == null ? null : inResult.getMsg(),
-                                outResult == null ? "-" : outResult.getMsg());
-                        continue;
-                    }
-                }
-                forwardService.update(new UpdateWrapper<Forward>().set("status", 0).eq("id", forward.getId()));
-            }
-        }
-    }
-
-    /**
-     * 节点返回 OK，或服务本来就不存在（节点上没有就谈不上还在转发）都算暂停生效
-     */
-    private boolean isPauseApplied(GostDto result) {
-        if (result == null || result.getMsg() == null) {
-            return false;
-        }
-        return "OK".equals(result.getMsg()) || result.getMsg().contains("not found");
     }
 
     /**
