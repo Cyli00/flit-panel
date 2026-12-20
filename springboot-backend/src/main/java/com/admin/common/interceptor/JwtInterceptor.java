@@ -2,6 +2,7 @@ package com.admin.common.interceptor;
 
 
 import com.admin.common.exception.UnauthorizedException;
+import com.admin.common.utils.JwtUtil;
 import com.admin.common.utils.TokenAuthChecker;
 import org.springframework.util.StringUtils;
 import org.springframework.web.servlet.HandlerInterceptor;
@@ -15,6 +16,7 @@ import javax.servlet.http.HttpServletResponse;
  * JWT拦截器，验证用户是否登录
  */
 public class JwtInterceptor implements HandlerInterceptor {
+    public static final String USER_ID = JwtInterceptor.class.getName() + ".userId";
 
     @Resource
     private TokenAuthChecker tokenAuthChecker;
@@ -32,8 +34,7 @@ public class JwtInterceptor implements HandlerInterceptor {
         if (!tokenAuthChecker.isActive(token)) {
             throw new UnauthorizedException("无效的token或token已过期");
         }
-
-        
+        request.setAttribute(USER_ID, JwtUtil.getUserIdFromToken(token));
         return true;
     }
 } 

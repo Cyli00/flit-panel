@@ -5,6 +5,8 @@ import com.admin.common.dto.ForwardUpdateDto;
 import com.admin.common.dto.ForwardWithTunnelDto;
 import com.admin.common.dto.GostDto;
 import com.admin.common.lang.R;
+import com.admin.common.exception.RequestRejectedException;
+import com.admin.common.exception.RequestRejectedException;
 import com.admin.common.utils.ForwardLocks;
 import com.admin.common.utils.GostUtil;
 import com.admin.common.utils.JwtUtil;
@@ -629,15 +631,15 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
             // 5. 执行批量更新
             boolean success = this.updateBatchById(forwardsToUpdate);
             if (success) {
-                log.info("用户 {} 更新了 {} 个转发的排序", currentUser.getUserName(), forwardsToUpdate.size());
+                log.info("用户 {} 更新了 {} 个转发的排序", currentUser.getUserId(), forwardsToUpdate.size());
                 return R.ok("排序更新成功");
             } else {
                 return R.err("排序更新失败");
             }
 
         } catch (Exception e) {
-            log.error("更新转发排序失败", e);
-            return R.err("更新排序时发生错误: " + e.getMessage());
+            log.error("更新转发排序失败，异常类型 {}", e.getClass().getName());
+            return R.err("排序更新失败");
         }
     }
 
@@ -785,7 +787,8 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
             result.setTargetPort(port);
             result.setDescription(description);
             result.setSuccess(false);
-            result.setMessage("诊断执行异常: " + e.getMessage());
+            log.warn("诊断执行异常，异常类型 {}", e.getClass().getName());
+            result.setMessage("诊断执行异常");
             result.setTimestamp(System.currentTimeMillis());
             result.setAverageTime(-1.0);
             result.setPacketLoss(100.0);
@@ -1087,7 +1090,7 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
 
             PortAllocation portAllocation = allocatePorts(tunnel, specifiedInPort, forwardUpdateDto.getId());
             if (portAllocation.isHasError()) {
-                throw new RuntimeException(portAllocation.getErrorMessage());
+                throw new RequestRejectedException(portAllocation.getErrorMessage());
             }
             reservations.add(portAllocation);
             forward.setInPort(portAllocation.getInPort());
@@ -1191,7 +1194,7 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
         R deleteResult = deleteOldGostServices(existForward, oldTunnel);
         if (deleteResult.getCode() != 0) {
             // 删除失败时记录日志，但不影响后续创建（可能原配置已不存在）
-            log.info("删除原隧道{}的Gost配置失败: {}", oldTunnel.getId(), deleteResult.getMsg());
+            log.warn("删除原隧道 {} 的节点配置失败", oldTunnel.getId());
         }
 
         // 3. 创建新的Gost服务配置
@@ -1219,7 +1222,7 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
         if (!oldNodeInfo.isHasError() && oldNodeInfo.getInNode() != null) {
             GostDto serviceResult = GostUtil.DeleteService(oldNodeInfo.getInNode().getId(), serviceName);
             if (!isGostOperationSuccess(serviceResult)) {
-                log.info("删除主服务失败: {}", serviceResult.getMsg());
+                log.warn("删除主服务失败");
             }
         }
 
@@ -1229,7 +1232,7 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
             if (!oldNodeInfo.isHasError() && oldNodeInfo.getInNode() != null) {
                 GostDto chainResult = GostUtil.DeleteChains(oldNodeInfo.getInNode().getId(), serviceName);
                 if (!isGostOperationSuccess(chainResult)) {
-                    log.info("删除链服务失败: {}", chainResult.getMsg());
+                    log.warn("删除链服务失败");
                 }
             }
 
@@ -1245,7 +1248,7 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
             if (outNode != null) {
                 GostDto remoteResult = GostUtil.DeleteRemoteService(outNode.getId(), serviceName);
                 if (!isGostOperationSuccess(remoteResult)) {
-                    log.info("删除远程服务失败: {}", remoteResult.getMsg());
+                    log.warn("删除远程服务失败");
                 }
             }
         }
