@@ -1,84 +1,67 @@
 package com.admin.controller;
 
-
-import com.admin.common.aop.LogAnnotation;
 import com.admin.common.lang.R;
-import javax.servlet.http.HttpServletResponse;
-
-import com.admin.common.utils.PasswordUtil;
 import com.admin.entity.User;
 import com.admin.entity.UserTunnel;
-import com.alibaba.fastjson.JSONObject;
+import com.admin.mapper.UserTunnelMapper;
+import com.admin.service.SubscriptionKeys;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpHeaders;
 import org.springframework.web.bind.annotation.*;
 
-import java.util.Objects;
+import javax.servlet.http.HttpServletResponse;
+import java.math.BigInteger;
 
 @RestController
-@CrossOrigin
-@RequestMapping("/api/v1/open_api")
-public class OpenApiController extends BaseController {
+@RequiredArgsConstructor
+@RequestMapping("/api/v1")
+public class OpenApiController {
+    private final SubscriptionKeys keys;
+    private final UserTunnelMapper grants;
 
-    @LogAnnotation
-    @GetMapping("/sub_store")
-    public Object create(
-            @RequestParam("user") String user,
-            @RequestParam("pwd") String pwd,
-            @RequestParam(value = "tunnel", required = false, defaultValue = "-1") String tunnel,
-            HttpServletResponse response) {
-        JSONObject result = new JSONObject();
-        result.put("upload", 0);
-        result.put("download", 0);
-        result.put("total", 0);
-        result.put("expire", 0);
-        // 校验 user 是否为空
-        if (user == null || user.isEmpty()) {
-            return R.err("用户不能为空");
-        }
-        if (pwd == null || pwd.isEmpty()) {
-            return R.err("密码不能为空");
-        }
+    public record Action(String action, Long revision) {}
 
-        User userInfo = userService.getOne(new QueryWrapper<User>().eq("user", user));
-        if (userInfo == null) {
-            return R.err("鉴权失败");
-        }
+    @PostMapping("/user/subscription")
+    public R manage(@RequestHeader(HttpHeaders.AUTHORIZATION) String token, @RequestBody Action request,
+                    HttpServletResponse response) {
+        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+        return keys.manage(token, request.action(), request.revision());
+    }
 
-        if (!PasswordUtil.matches(pwd, userInfo.getPwd())) {
-            return R.err("鉴权失败");
+    @GetMapping("/open_api/sub_store")
+    public Object subscription(@RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String header,
+                               @RequestParam(value = "user", required = false) String user,
+                               @RequestParam(value = "pwd", required = false) String pwd,
+                               @RequestParam(value = "tunnel", defaultValue = "-1") String tunnel,
+                               HttpServletResponse response) {
+        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+        response.setHeader("Referrer-Policy", "no-referrer");
+        User owner = keys.authorize(header, user, pwd);
+        if (owner == null) {
+            response.setStatus(401);
+            return R.err(401, "订阅凭据无效");
         }
 
-        final long GIGA = 1024L * 1024L * 1024L;
-        String headerValue;
-
+        String value;
         if ("-1".equals(tunnel)) {
-            headerValue = buildSubscriptionHeader(
-                    userInfo.getOutFlow(),
-                    userInfo.getInFlow(),
-                    userInfo.getFlow() * GIGA,
-                    userInfo.getExpTime() / 1000
-            );
+            value = usage(owner.getInFlow(), owner.getOutFlow(), owner.getFlow(), owner.getExpTime());
         } else {
-            UserTunnel tunnelInfo = userTunnelService.getById(tunnel);
-            if (tunnelInfo == null) return R.err("隧道不存在");
-            if (!tunnelInfo.getUserId().toString().equals(userInfo.getId().toString())) return R.err("隧道不存在");
-            headerValue = buildSubscriptionHeader(
-                    tunnelInfo.getOutFlow(),
-                    tunnelInfo.getInFlow(),
-                    tunnelInfo.getFlow() * GIGA,
-                    tunnelInfo.getExpTime() / 1000
-            );
+            UserTunnel grant = tunnel.matches("[1-9][0-9]{0,9}") ? grants.selectOne(new QueryWrapper<UserTunnel>()
+                    .eq("id", tunnel).eq("user_id", owner.getId()).eq("status", 1)
+                    .gt("exp_time", System.currentTimeMillis())) : null;
+            if (grant == null) {
+                response.setStatus(404);
+                return R.err(404, "隧道不存在");
+            }
+            value = usage(grant.getInFlow(), grant.getOutFlow(), grant.getFlow(), grant.getExpTime());
         }
-
-        response.setHeader("subscription-userinfo", headerValue);
-        return headerValue;
+        response.setHeader("subscription-userinfo", value);
+        return value;
     }
 
-
-
-    private String buildSubscriptionHeader(long upload, long download, long total, long expire) {
-        return String.format("upload=%d; download=%d; total=%d; expire=%d", download, upload, total, expire);
+    private String usage(long input, long output, long gb, long expiry) {
+        return "upload=" + input + "; download=" + output + "; total=" + BigInteger.valueOf(gb).shiftLeft(30)
+                + "; expire=" + expiry / 1000;
     }
-
-
 }
