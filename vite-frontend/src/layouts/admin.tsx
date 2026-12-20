@@ -7,6 +7,7 @@ import { Input } from "@heroui/input";
 import { toast } from 'react-hot-toast';
 
 import { Logo } from '@/components/icons';
+import { SubscriptionModal } from '@/components/subscription-modal';
 import { updatePassword } from '@/api';
 import { safeLogout } from '@/utils/logout';
 import { siteConfig } from '@/config/site';
@@ -32,6 +33,7 @@ export default function AdminLayout({
 }) {
   const navigate = useNavigate();
   const location = useLocation();
+  const [subscriptionOpen, setSubscriptionOpen] = useState(false);
   const { isOpen, onOpen, onOpenChange } = useDisclosure();
 
   const [isMobile, setIsMobile] = useState(false);
@@ -366,6 +368,9 @@ export default function AdminLayout({
                 >
                   修改密码
                 </DropdownItem>
+                <DropdownItem key="subscription" onPress={() => setSubscriptionOpen(true)}>
+                  流量订阅
+                </DropdownItem>
                 <DropdownItem
                   key="logout"
                   startContent={
@@ -389,6 +394,8 @@ export default function AdminLayout({
           {children}
         </main>
       </div>
+
+      {subscriptionOpen && <SubscriptionModal onClose={() => setSubscriptionOpen(false)} />}
 
       {/* 修改密码弹窗 */}
       <Modal 

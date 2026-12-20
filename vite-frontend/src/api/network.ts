@@ -83,16 +83,16 @@ const Network = {
           // 检查是否token失效
           if (isTokenExpired(response.data)) {
             handleTokenExpired();
+            resolve(response.data);
             return;
           }
           resolve(response.data);
         })
                  .catch(function(error: any) {
-           console.error('GET请求错误:', error);
-           
            // 检查是否是401错误（token失效）
            if (error.response && error.response.status === 401) {
              handleTokenExpired();
+             resolve({code: 401, msg: "登录已过期", data: null as T});
              return;
            }
            
@@ -120,16 +120,16 @@ const Network = {
           // 检查是否token失效
           if (isTokenExpired(response.data)) {
             handleTokenExpired();
+            resolve(response.data);
             return;
           }
           resolve(response.data);
         })
                  .catch(function(error: any) {
-           console.error('POST请求错误:', error);
-           
            // 检查是否是401错误（token失效）
            if (error.response && error.response.status === 401) {
              handleTokenExpired();
+             resolve({code: 401, msg: "登录已过期", data: null as T});
              return;
            }
            

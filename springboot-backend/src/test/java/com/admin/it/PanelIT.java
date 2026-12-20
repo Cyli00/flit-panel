@@ -82,6 +82,7 @@ class PanelIT {
         r.add("spring.datasource.password", () -> env("FLIT_IT_DB_PASSWORD", "gosttest"));
         r.add("agent.port", () -> TLS_PORT);
         r.add("agent.legacy-port", () -> LEGACY_PORT);
+        r.add("subscription.legacy-until", () -> java.time.Instant.now().plusSeconds(600).toString());
         r.add("agent.legacy-until", () -> java.time.Instant.now().plusSeconds(600).toString());
         r.add("agent.pki-dir", () -> System.getProperty("java.io.tmpdir") + "/flit-test-" + TLS_PORT);
         r.add("jwt-secret", () -> "integration-test-jwt-secret");
@@ -341,6 +342,51 @@ class PanelIT {
         assertEquals(401, post("/api/v1/user/package", token, "{}").getIntValue("code"));
         assertNull(login("changer", "Passw0rd!"));
         assertNotNull(login("changer", "N3w-passw0rd"));
+    }
+
+    private org.springframework.http.ResponseEntity<String> subscribe(String token, String suffix) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setBearerAuth(token);
+        return rest.exchange("/api/v1/open_api/sub_store" + suffix, org.springframework.http.HttpMethod.GET,
+                new HttpEntity<>(headers), String.class);
+    }
+
+    @Test
+    void subscriptionKeyIsScopedOneTimeVisibleAndRevocable() throws Exception {
+        long owner = user("subscriber", md5("Passw0rd!"), 100, 5);
+        long other = user("someone", "x", 10, 0);
+        long tunnel = tunnel("owned");
+        long mine = userTunnel(owner, tunnel, 2, 7);
+        long theirs = userTunnel(other, tunnel, 1, 42);
+        String jwt = login("subscriber", "Passw0rd!");
+        String path = "/api/v1/user/subscription";
+        var first = post(path, jwt, Map.of("action", "issue", "revision", 0)).getJSONObject("data");
+        String key = first.getString("token");
+        assertNotNull(key);
+        assertEquals(409, post(path, jwt, Map.of("action", "issue", "revision", 0)).getIntValue("code"));
+        var status = post(path, jwt, Map.of("action", "status"));
+        assertTrue(status.getJSONObject("data").getBooleanValue("active"));
+        assertFalse(status.toJSONString().contains(key));
+        assertEquals(401, post("/api/v1/user/package", key, "{}").getIntValue("code"));
+        assertEquals(401, subscribe(jwt, "").getStatusCode().value());
+        assertEquals(401, subscribe(key, "?pwd=ignored").getStatusCode().value());
+        var usage = subscribe(key, "");
+        assertEquals(200, usage.getStatusCode().value());
+        assertTrue(usage.getBody().startsWith("upload=5; download=0; total=107374182400;"));
+        assertEquals(usage.getBody(), usage.getHeaders().getFirst("subscription-userinfo"));
+        assertEquals("no-store", usage.getHeaders().getCacheControl());
+        assertTrue(subscribe(key, "?tunnel=" + mine).getBody().startsWith("upload=7;"));
+        assertEquals(404, subscribe(key, "?tunnel=" + theirs).getStatusCode().value());
+        assertEquals(0, post(path, jwt, Map.of("action", "revoke", "revision", 1)).getIntValue("code"));
+        assertEquals(401, subscribe(key, "").getStatusCode().value());
+        assertEquals(401, rest.getForEntity("/api/v1/open_api/sub_store?user=subscriber&pwd=Passw0rd!",
+                String.class).getStatusCode().value());
+        String next = post(path, jwt, Map.of("action", "issue", "revision", 2)).getJSONObject("data").getString("token");
+        assertNotEquals(key, next);
+        assertEquals(409, post(path, jwt, Map.of("action", "revoke", "revision", 1)).getIntValue("code"));
+        assertEquals(200, subscribe(next, "").getStatusCode().value());
+        jdbc.update("UPDATE user SET pwd=? WHERE id=?", md5("new-password"), owner);
+        assertEquals(401, subscribe(next, "").getStatusCode().value());
     }
 
     @Test

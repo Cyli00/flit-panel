@@ -113,8 +113,8 @@ update_panel() {
     if ! grep -Eq 'springboot-backend:1\.4\.3|ghcr.io/cyli00/flit-panel/backend@sha256:' docker-compose.yml; then
         fail "仅支持从 1.4.3 或本仓库已发布版本更新。更早版本需先在隔离副本升级到 1.4.3"
     fi
-    compose exec -T mysql sh -ec 'export MYSQL_PWD="$MYSQL_PASSWORD"; exec mysql -NBu"$MYSQL_USER" "$MYSQL_DATABASE" -e "SELECT forward_id, transport, batch, input_bytes, output_bytes FROM flow_receipt LIMIT 0"' ||
-        fail "请先备份并执行发布包内的 001_add_indexes.sql 和 002_flow_receipt.sql，再重试更新"
+    compose exec -T mysql sh -ec 'export MYSQL_PWD="$MYSQL_PASSWORD"; exec mysql -NBu"$MYSQL_USER" "$MYSQL_DATABASE" -e "SELECT forward_id, transport, batch, input_bytes, output_bytes FROM flow_receipt LIMIT 0; SELECT user_id, revision, digest, password_version FROM subscription_key LIMIT 0"' ||
+        fail "请先备份并执行发布包内的 001_add_indexes.sql、002_flow_receipt.sql 和 003_subscription_key.sql，再重试更新"
     prepare
     if cmp -s "$stage/compose.yml" docker-compose.yml; then
         compose up -d --wait --wait-timeout 180
@@ -123,6 +123,7 @@ update_panel() {
     echo "更新将替换 Compose，默认仅在本机开放网页。请先检查 .env 中的 PANEL_BIND、WS_ALLOWED_ORIGINS 和 AGENT_PORT"
     echo "需要旧节点过渡时，设置 LEGACY_BIND、原 BACKEND_PORT 和 AGENT_LEGACY_UNTIL（UTC，如 2027-01-01T00:00:00Z，最长 30 天）"
     echo "旧入口仅在受控网络临时开放。需兼容旧密码时设置 PASSWORD_HASH_UPGRADE=false"
+    echo "订阅默认使用只读令牌。兼容旧密码查询需另设 SUBSCRIPTION_LEGACY_UNTIL（UTC，最长 30 天）"
     echo "本步骤不执行 DDL。请先核对随版迁移 SQL、备份及回滚方案"
     read -rp '确认已准备好配置和迁移时请输入 UPDATE ' answer
     [[ "$answer" == UPDATE ]] || return 0
