@@ -8,9 +8,9 @@ import com.admin.common.utils.JwtUtil;
 import com.admin.common.utils.PasswordUtil;
 import com.admin.entity.User;
 import com.admin.mapper.UserMapper;
-import com.alibaba.fastjson.JSON;
-import com.alibaba.fastjson.JSONArray;
-import com.alibaba.fastjson.JSONObject;
+import com.alibaba.fastjson2.JSON;
+import com.alibaba.fastjson2.JSONArray;
+import com.alibaba.fastjson2.JSONObject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -870,7 +870,7 @@ class PanelIT {
             LiveAgent.tcpRoundTrip(18000, echo);
             LiveAgent.udpRoundTrip(18000, udp);
             String bundle = invitation(nodeId);
-            byte[] authority = Base64.getDecoder().decode(com.alibaba.fastjson2.JSON.parseObject(Base64.getDecoder().decode(bundle)).getString("ca"));
+            byte[] authority = Base64.getDecoder().decode(JSON.parseObject(Base64.getDecoder().decode(bundle)).getString("ca"));
             LiveAgent.rejectsMissingCertificate(exitPort, forwardId + "_1_0", authority);
             JSONObject added = post("/api/v1/forward/create", adminToken(), Map.of(
                     "name", "verified", "tunnelId", t, "inPort", 18001, "remoteAddr", "127.0.0.1:" + echo.getLocalPort()));
