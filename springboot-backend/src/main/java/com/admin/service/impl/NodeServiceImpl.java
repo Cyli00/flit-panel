@@ -1,6 +1,5 @@
 package com.admin.service.impl;
 
-import cn.hutool.core.util.IdUtil;
 import com.admin.agent.AgentEnrollment;
 import com.admin.common.dto.GostDto;
 import com.admin.common.dto.NodeDto;
@@ -17,7 +16,7 @@ import com.admin.mapper.TunnelMapper;
 import com.admin.service.NodeService;
 import com.admin.service.TunnelService;
 import com.admin.service.ViteConfigService;
-import com.alibaba.fastjson.JSONObject;
+import com.alibaba.fastjson2.JSONObject;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
@@ -243,7 +242,7 @@ public class NodeServiceImpl extends ServiceImpl<NodeMapper, Node> implements No
         validatePortRange(node.getPortSta(), node.getPortEnd());
         
         // 设置默认属性
-        node.setSecret("unbound:" + IdUtil.simpleUUID());
+        node.setSecret("unbound:" + java.util.UUID.randomUUID().toString().replace("-", ""));
         node.setStatus(NODE_STATUS_ACTIVE);
         
         // 设置时间戳
