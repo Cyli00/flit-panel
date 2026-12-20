@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/go-gost/x/agent"
 	"io"
 	"net"
 	"os/exec"
@@ -23,6 +22,7 @@ import (
 	"github.com/go-gost/core/observer/stats"
 	"github.com/go-gost/core/recorder"
 	"github.com/go-gost/core/service"
+	"github.com/go-gost/x/agent"
 	ctxvalue "github.com/go-gost/x/ctx"
 	xnet "github.com/go-gost/x/internal/net"
 	xmetrics "github.com/go-gost/x/metrics"
@@ -346,6 +346,7 @@ func (s *defaultService) observeStats(ctx context.Context) {
 	}
 
 	var events []observer.Event
+	var reporter trafficReporter
 
 	ticker := time.NewTicker(d)
 	defer ticker.Stop()
@@ -354,54 +355,30 @@ func (s *defaultService) observeStats(ctx context.Context) {
 		select {
 		case <-ticker.C:
 
-			// First, try to send any pending events
-			if len(events) > 0 {
-				if err := s.options.observer.Observe(ctx, events); err == nil {
-					events = nil
-				}
-				continue
-			}
-
 			st := s.status.Stats()
 			if st == nil {
 				continue
 			}
-
-			isUpdated := st.IsUpdated()
-			if isUpdated {
-				inputBytes := st.Get(stats.KindInputBytes)
-				outputBytes := st.Get(stats.KindOutputBytes)
-
-				evs := []observer.Event{
-					xstats.StatsEvent{
-						Kind:         "service",
-						Service:      s.name,
-						TotalConns:   st.Get(stats.KindTotalConns),
-						CurrentConns: st.Get(stats.KindCurrentConns),
-						InputBytes:   inputBytes,
-						OutputBytes:  outputBytes,
-						TotalErrs:    st.Get(stats.KindTotalErrs),
-					},
-				}
-				if outputBytes > 0 || inputBytes > 0 {
-					reportItems := TrafficReportItem{
-						N: s.name,
-						U: int64(outputBytes),
-						D: int64(inputBytes),
-					}
-					success, err := sendTrafficReport(ctx, reportItems)
-					if err != nil {
-						fmt.Printf("发送流量报告失败: %v", err)
-					} else if success {
-						if xstats, ok := st.(*xstats.Stats); ok {
-							xstats.ResetTraffic(st.Get(stats.KindInputBytes)-inputBytes, st.Get(stats.KindOutputBytes)-outputBytes)
-						}
+			if len(events) == 0 && st.IsUpdated() {
+				events = []observer.Event{xstats.StatsEvent{
+					Kind: "service", Service: s.name,
+					TotalConns:   st.Get(stats.KindTotalConns),
+					CurrentConns: st.Get(stats.KindCurrentConns),
+					InputBytes:   st.Get(stats.KindInputBytes),
+					OutputBytes:  st.Get(stats.KindOutputBytes),
+					TotalErrs:    st.Get(stats.KindTotalErrs),
+				}}
+			}
+			if counters, ok := st.(*xstats.Stats); ok {
+				if client := management.Load(); client != nil {
+					if err := reporter.flush(ctx, time.Now(), s.name, counters, client.ReportTraffic); err != nil && ctx.Err() == nil {
+						fmt.Println("流量上报未确认，保留待重试批次", err)
 					}
 				}
-
-				if err := s.options.observer.Observe(ctx, evs); err != nil {
-					fmt.Printf("发送观察器事件失败: %v", err)
-					events = evs
+			}
+			if len(events) > 0 {
+				if err := s.options.observer.Observe(ctx, events); err == nil {
+					events = nil
 				}
 			}
 

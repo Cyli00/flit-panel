@@ -113,6 +113,8 @@ update_panel() {
     if ! grep -Eq 'springboot-backend:1\.4\.3|ghcr.io/cyli00/flit-panel/backend@sha256:' docker-compose.yml; then
         fail "仅支持从 1.4.3 或本仓库已发布版本更新。更早版本需先在隔离副本升级到 1.4.3"
     fi
+    compose exec -T mysql sh -ec 'export MYSQL_PWD="$MYSQL_PASSWORD"; exec mysql -NBu"$MYSQL_USER" "$MYSQL_DATABASE" -e "SELECT forward_id, transport, batch, input_bytes, output_bytes FROM flow_receipt LIMIT 0"' ||
+        fail "请先备份并执行发布包内的 001_add_indexes.sql 和 002_flow_receipt.sql，再重试更新"
     prepare
     if cmp -s "$stage/compose.yml" docker-compose.yml; then
         compose up -d --wait --wait-timeout 180

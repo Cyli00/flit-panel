@@ -477,6 +477,64 @@ class PanelIT {
         return b;
     }
 
+    private org.springframework.http.ResponseEntity<String> flowReport(Map<String,Object> body) {
+        String encrypted = new com.admin.common.utils.AESCrypto(NODE_SECRET).encrypt(JSON.toJSONString(body));
+        return rest.postForEntity("http://127.0.0.1:" + LEGACY_PORT + "/flow/upload?secret=" + NODE_SECRET,
+                new HttpEntity<>(JSON.toJSONString(Map.of("encrypted", true, "data", encrypted)), jsonHeaders()), String.class);
+    }
+
+    @Test
+    void receiptReplayDoesNotBillTwiceAndStaleOrInvalidReportsCannotChangeCounters() throws Exception {
+        long tunnel = tunnel("delivery");
+        long user = user("delivered", "x", 100, 0);
+        long grant = userTunnel(user, tunnel, 100, 0);
+        long forward = forward(user, tunnel, 10001);
+        String name = forward + "_" + user + "_" + grant;
+        String first = "a".repeat(32);
+        String second = "b".repeat(32);
+        Map<String,Object> report = Map.of("n", name+"_tcp", "u", 11, "d", 5, "batch", first);
+        var tasks = Executors.newFixedThreadPool(4);
+        try {
+            var repeats = tasks.invokeAll(Collections.nCopies(8, (Callable<String>) () -> flowReport(report).getBody()), 15, TimeUnit.SECONDS);
+            for (var result : repeats) {
+                assertEquals("ok", result.get());
+            }
+        } finally {
+            tasks.shutdownNow();
+        }
+        assertEquals(409, flowReport(Map.of("n",name+"_tcp","u",11,"d",4,"batch",first)).getStatusCode().value());
+        assertEquals("sync:"+first, flowReport(Map.of("n",name+"_tcp","u",3,"d",2,"batch",second)).getBody());
+        assertEquals("ok", flowReport(Map.of("n",name+"_tcp","u",3,"d",2,"batch",second,"after",first)).getBody());
+        assertEquals("sync:"+second, flowReport(report).getBody());
+        assertEquals("ok", flowReport(Map.of("n",name+"_udp","u",1,"d",6,"batch",first)).getBody());
+        assertEquals(400, flowReport(Map.of("n",name+"_tls","u",1,"d",1)).getStatusCode().value());
+        assertEquals(400, flowReport(Map.of("n",name+"_tcp","u",1.5,"d",1)).getStatusCode().value());
+        assertEquals(403, flowReport(Map.of("n",name+"0_tcp","u",1,"d",1)).getStatusCode().value());
+        jdbc.update("UPDATE tunnel SET in_node_id=? WHERE id=?", nodeId + 200, tunnel);
+        assertEquals(403, flowReport(report).getStatusCode().value());
+        assertEquals(26L, jdbc.queryForObject("SELECT in_flow FROM forward WHERE id=?", Long.class, forward));
+        assertEquals(30L, jdbc.queryForObject("SELECT out_flow FROM user_tunnel WHERE id=?", Long.class, grant));
+        assertEquals(56L, jdbc.queryForObject("SELECT in_flow+out_flow FROM user WHERE id=?", Long.class, user));
+        jdbc.update("DELETE FROM forward WHERE id=?", forward);
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM flow_receipt WHERE forward_id=?", Integer.class, forward));
+    }
+
+    @Test
+    void overflowRollsBackReceiptAndThreeCountersTogether() {
+        long tunnel = tunnel("overflow");
+        long user = user("overflow-user", "x", 100, 0);
+        long grant = userTunnel(user, tunnel, 100, Long.MAX_VALUE);
+        long forward = forward(user, tunnel, 10002);
+        String name = forward + "_" + user + "_" + grant + "_tcp";
+        Map<String,Object> report = Map.of("n", name, "u", 1, "d", 8, "batch", "f".repeat(32));
+        assertEquals(422, flowReport(report).getStatusCode().value());
+        assertEquals(0L, jdbc.queryForObject("SELECT in_flow FROM forward WHERE id=?", Long.class, forward));
+        assertEquals(0L, jdbc.queryForObject("SELECT out_flow FROM user WHERE id=?", Long.class, user));
+        jdbc.update("UPDATE user_tunnel SET in_flow=0 WHERE id=?", grant);
+        assertEquals("ok", flowReport(report).getBody());
+        assertEquals(16L, jdbc.queryForObject("SELECT in_flow FROM user_tunnel WHERE id=?", Long.class, grant));
+    }
+
     @Test
     void failedPauseKeepsForwardActiveUntilNodeConfirms() {
         long t1 = tunnel("t1");
@@ -533,6 +591,15 @@ class PanelIT {
         assertTrue(pausedServices().contains(first + "_" + user + "_" + grant + "_tls"));
         assertEquals(0, jdbc.queryForObject("SELECT status FROM forward WHERE id=?", Integer.class, first));
         assertEquals(1, jdbc.queryForObject("SELECT status FROM forward WHERE id=?", Integer.class, second));
+    }
+
+    @Test
+    void composeHealthProbeIsAvailableOnlyOnPanelPort() {
+        var health = rest.getForEntity("/flow/test", String.class);
+        assertEquals(200, health.getStatusCode().value());
+        assertEquals("test", health.getBody());
+        String legacy = "http://127.0.0.1:" + LEGACY_PORT + "/flow/test";
+        assertEquals(403, rest.getForEntity(legacy, String.class).getStatusCode().value());
     }
 
     @Test
@@ -631,6 +698,11 @@ class PanelIT {
             String old = "http://127.0.0.1:" + LEGACY_PORT + "/flow/config?secret=" + inSecret;
             assertEquals(403, rest.postForEntity(old, "{}", String.class).getStatusCodeValue());
             Long forwardId = jdbc.queryForObject("SELECT id FROM forward WHERE tunnel_id=?", Long.class, t);
+            for (int attempt = 0; attempt < 60 && jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM flow_receipt WHERE forward_id=?", Integer.class, forwardId) < 2; attempt++) {
+                Thread.sleep(200);
+            }
+            assertEquals(2, jdbc.queryForObject("SELECT COUNT(*) FROM flow_receipt WHERE forward_id=?", Integer.class, forwardId));
             assertEquals(0, post("/api/v1/forward/pause", adminToken(), Map.of("id", forwardId)).getIntValue("code"));
             assertEquals(0, post("/api/v1/forward/resume", adminToken(), Map.of("id", forwardId)).getIntValue("code"));
             LiveAgent.tcpRoundTrip(18000, echo);
