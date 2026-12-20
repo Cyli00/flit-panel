@@ -1,5 +1,6 @@
 /install.sh text eol=lf
 /panel_install.sh text eol=lf
+/mysql_upgrade.sh text eol=lf
 /springboot-backend/mvnw text eol=lf
 /springboot-backend/mvnw.cmd text eol=crlf
 /springboot-backend/.mvn/wrapper/maven-wrapper.properties text eol=lf

@@ -62,7 +62,14 @@ jobs:
         run: |
           bash -n install.sh
           bash -n panel_install.sh
+          bash -n mysql_upgrade.sh
           for file in docker-compose-v{4,6}.yml; do docker compose -f "$file" config --quiet; done
+      - name: Rehearse offline database restore
+        run: |
+          mkdir -p "$RUNNER_TEMP/restore"
+          cd "$RUNNER_TEMP/restore"
+          bash "$GITHUB_WORKSPACE/mysql_upgrade.sh" "$GITHUB_WORKSPACE/gost.sql"
+          bash "$GITHUB_WORKSPACE/mysql_upgrade.sh" "$GITHUB_WORKSPACE/gost.sql"
       - name: Check node interoperability
         env:
           CGO_ENABLED: '0'
@@ -145,7 +152,7 @@ jobs:
           for arch in amd64 arm64; do
             (cd go-gost && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -mod=readonly -trimpath -ldflags="-s -w" -o "../dist/gost-$arch" .)
           done
-          cp install.sh panel_install.sh docker-compose-v{4,6}.yml gost.sql doc/migrations/*.sql dist/
+          cp install.sh panel_install.sh mysql_upgrade.sh docker-compose-v{4,6}.yml gost.sql doc/migrations/*.sql dist/
           sed -i "s|releases/latest/download|releases/download/$VERSION|g" dist/*.sh
           sed -i "s|FLIT_RELEASE: dev|FLIT_RELEASE: $VERSION|" dist/*.yml
           for service in backend frontend; do
