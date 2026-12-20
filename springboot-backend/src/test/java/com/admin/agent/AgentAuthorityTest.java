@@ -22,10 +22,17 @@ class AgentAuthorityTest {
     Path directory;
 
     @Test
+    void migrationRefusesAnEmptyVolumeInsteadOfIssuingANewCa() {
+        for (int i = 0; i < 2; i++) {
+            assertThrows(java.io.IOException.class, () -> new AgentAuthority(directory.toString(), true));
+        }
+    }
+
+    @Test
     void aRestartKeepsTheTrustedIssuerAndRotatesTheServerKey() throws Exception {
-        var first = new AgentAuthority(directory.toString());
+        var first = new AgentAuthority(directory.toString(), false);
         var original = (X509Certificate) first.serverKeys().getCertificate("server");
-        var restarted = new AgentAuthority(directory.toString());
+        var restarted = new AgentAuthority(directory.toString(), true);
         var next = (X509Certificate) restarted.serverKeys().getCertificate("server");
         assertArrayEquals(first.certificate(), restarted.certificate());
         next.verify(first.trustedIssuers().getCertificate("issuer").getPublicKey());
@@ -36,7 +43,7 @@ class AgentAuthorityTest {
 
     @Test
     void aClientCanOnlyEnrollAsItsInvitedNode() throws Exception {
-        var issuer = new AgentAuthority(directory.toString());
+        var issuer = new AgentAuthority(directory.toString(), false);
         var key = generate();
         var node = issuer.issue(37, request(key, key));
         node.verify(issuer.trustedIssuers().getCertificate("issuer").getPublicKey());
@@ -50,7 +57,7 @@ class AgentAuthorityTest {
 
     @Test
     void aRequestSignedByAnotherKeyIsRejected() throws Exception {
-        var issuer = new AgentAuthority(directory.toString());
+        var issuer = new AgentAuthority(directory.toString(), false);
         byte[] invalid = request(generate(), generate());
         assertThrows(IllegalArgumentException.class, () -> issuer.issue(37, invalid));
     }
