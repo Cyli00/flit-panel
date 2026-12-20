@@ -346,16 +346,29 @@ func (c *Client) Check(ctx context.Context) (string, error) {
 	return string(status), nil
 }
 
-func (c *Client) Report(ctx context.Context, path string, data []byte) error {
-	if path != "/flow/config" && path != "/flow/upload" {
-		return errors.New("无效的上报路径")
+func (c *Client) ReportTraffic(ctx context.Context, data []byte) (string, error) {
+	response, err := c.post(ctx, "/flow/upload", "application/json", data, "")
+	if err != nil {
+		return "", err
 	}
-	response, err := c.post(ctx, path, "application/json", data, "")
+	if string(response) == "ok" {
+		return "", nil
+	}
+	if cursor, ok := strings.CutPrefix(string(response), "sync:"); ok && len(cursor) == 32 {
+		if _, err := hex.DecodeString(cursor); err == nil {
+			return cursor, nil
+		}
+	}
+	return "", errors.New("面板未确认流量")
+}
+
+func (c *Client) ReportConfig(ctx context.Context, data []byte) error {
+	response, err := c.post(ctx, "/flow/config", "application/json", data, "")
 	if err != nil {
 		return err
 	}
 	if string(response) != "ok" {
-		return errors.New("面板未确认上报")
+		return errors.New("面板未确认配置")
 	}
 	return nil
 }
