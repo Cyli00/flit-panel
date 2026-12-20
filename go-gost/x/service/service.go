@@ -370,7 +370,7 @@ func (s *defaultService) observeStats(ctx context.Context) {
 				}}
 			}
 			if counters, ok := st.(*xstats.Stats); ok {
-				if client := management.Load(); client != nil {
+				if client := agent.Management(); client != nil {
 					if err := reporter.flush(ctx, time.Now(), s.name, counters, client.ReportTraffic); err != nil && ctx.Err() == nil {
 						fmt.Println("流量上报未确认，保留待重试批次", err)
 					}

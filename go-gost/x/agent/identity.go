@@ -404,7 +404,8 @@ func (c *Client) Maintain(ctx context.Context) {
 	ticker := time.NewTicker(6 * time.Hour)
 	defer ticker.Stop()
 	for {
-		if time.Until(c.current.Load().Leaf.NotAfter) < 30*24*time.Hour {
+		leaf := c.current.Load().Leaf
+		if time.Until(leaf.NotAfter) < 30*24*time.Hour || leaf.VerifyHostname(relayName) != nil {
 			if err := c.requestCertificate(ctx, ""); err != nil {
 				fmt.Fprintf(os.Stderr, "节点证书续期失败: %v\n", err)
 			} else {

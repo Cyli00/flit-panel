@@ -106,6 +106,47 @@ final class LiveAgent implements AutoCloseable {
         }
     }
 
+    static void rejectsMissingCertificate(int port, String service, byte[] ca) throws Exception {
+        var trust = java.security.KeyStore.getInstance("PKCS12");
+        trust.load(null, null);
+        trust.setCertificateEntry("ca", java.security.cert.CertificateFactory.getInstance("X.509")
+                .generateCertificate(new java.io.ByteArrayInputStream(ca)));
+        var tm = javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
+        tm.init(trust);
+        var context = javax.net.ssl.SSLContext.getInstance("TLSv1.3");
+        context.init(new javax.net.ssl.KeyManager[0], tm.getTrustManagers(), null);
+        byte[] digest = java.security.MessageDigest.getInstance("SHA-256").digest(service.getBytes(StandardCharsets.US_ASCII));
+        try (var tcp = new Socket()) {
+            tcp.connect(new InetSocketAddress("127.0.0.1", port), 2000);
+            try (var tls = (javax.net.ssl.SSLSocket) context.getSocketFactory().createSocket(tcp, "relay.flit.internal", port, true)) {
+                var params = tls.getSSLParameters();
+                params.setApplicationProtocols(new String[]{"flit-relay/1/" + java.util.HexFormat.of().formatHex(digest)});
+                params.setEndpointIdentificationAlgorithm("HTTPS");
+                tls.setSSLParameters(params);
+                tls.setSoTimeout(2500);
+                try {
+                    tls.startHandshake();
+                    assertEquals(-1, tls.getInputStream().read());
+                } catch (javax.net.ssl.SSLException denied) {
+                    assertFalse(denied instanceof javax.net.ssl.SSLPeerUnverifiedException);
+                }
+            }
+        }
+    }
+
+    static void rejectedRoundTrip(int port, ServerSocket target) throws IOException {
+        target.setSoTimeout(2500);
+        try (Socket client = new Socket()) {
+            client.connect(new InetSocketAddress("127.0.0.1", port), 2000);
+            client.getOutputStream().write(42);
+            assertThrows(java.net.SocketTimeoutException.class, () -> {
+                try (var connection = target.accept()) {
+                    fail("已吊销节点仍可建立新转发连接");
+                }
+            });
+        }
+    }
+
     static void tcpRoundTrip(int port, ServerSocket target) throws IOException {
         target.setSoTimeout(5000);
         byte[] data = "flit-mixed".getBytes(StandardCharsets.US_ASCII);
