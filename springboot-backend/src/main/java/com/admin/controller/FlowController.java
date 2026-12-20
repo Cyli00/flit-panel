@@ -23,6 +23,11 @@ public class FlowController {
     private final QuotaEnforcer quotaEnforcer;
     private final CheckGostConfigAsync configs;
 
+    @GetMapping("/test")
+    public String health() {
+        return "test";
+    }
+
     @PostMapping("/config")
     public ResponseEntity<String> config(@RequestBody String rawData,
                                          @RequestAttribute(AgentIdentity.ATTRIBUTE) AgentIdentity identity) {
