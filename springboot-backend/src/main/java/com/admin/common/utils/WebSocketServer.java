@@ -10,8 +10,10 @@ import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONObject;
 import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
-import org.apache.commons.lang3.StringUtils;
 import org.springframework.web.socket.CloseStatus;
+import org.springframework.web.socket.SubProtocolCapable;
+import org.springframework.scheduling.annotation.Scheduled;
+import java.util.List;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
@@ -26,7 +28,12 @@ import java.util.UUID;
 
 
 @Slf4j
-public class WebSocketServer extends TextWebSocketHandler {
+public class WebSocketServer extends TextWebSocketHandler implements SubProtocolCapable {
+
+    @Override
+    public List<String> getSubProtocols() {
+        return List.of(AdminSocketTickets.PROTOCOL);
+    }
 
     @Resource
     NodeService nodeService;
@@ -55,9 +62,10 @@ public class WebSocketServer extends TextWebSocketHandler {
     // 为每个session提供锁对象，防止并发发送消息
     private static final ConcurrentHashMap<String, Object> sessionLocks = new ConcurrentHashMap<>();
     
-    // 存储等待响应的请求，key为requestId，value为CompletableFuture
-    private static final ConcurrentHashMap<String, CompletableFuture<GostDto>> pendingRequests = new ConcurrentHashMap<>();
-    
+    private record PendingCommand(String sessionId, String responseType, CompletableFuture<GostDto> result) {}
+
+    private static final ConcurrentHashMap<String, PendingCommand> pendingRequests = new ConcurrentHashMap<>();
+
     // 缓存加密器实例，避免重复创建
     private static final ConcurrentHashMap<String, AESCrypto> cryptoCache = new ConcurrentHashMap<>();
 
@@ -78,79 +86,58 @@ public class WebSocketServer extends TextWebSocketHandler {
         public void setTimestamp(Long timestamp) { this.timestamp = timestamp; }
     }
 
-    //接受客户端消息
     @Override
-    public void handleTextMessage(WebSocketSession session, TextMessage message) {
+    public void handleTextMessage(WebSocketSession session, TextMessage message) throws java.io.IOException {
+        if (!"1".equals(session.getAttributes().get("type"))) {
+            session.close(CloseStatus.POLICY_VIOLATION);
+            return;
+        }
+        Long nodeId = (Long) session.getAttributes().get("id");
+        if (!session.equals(nodeSessions.get(nodeId))) {
+            session.close(CloseStatus.POLICY_VIOLATION);
+            return;
+        }
+        String secret = (String) session.getAttributes().get("nodeSecret");
         try {
-            if (StringUtils.isNoneBlank(message.getPayload())) {
-                
-                String id = session.getAttributes().get("id").toString();
-                String type = session.getAttributes().get("type").toString();
-                String nodeSecret = (String) session.getAttributes().get("nodeSecret");
-
-                // 尝试解密消息
-                String decryptedPayload = decryptMessageIfNeeded(message.getPayload(), nodeSecret);
-
-                if (decryptedPayload.contains("memory_usage")){
-                    // 先发送确认消息
-                    sendToUser(session, "{\"type\":\"call\"}", nodeSecret);
-                }else if (decryptedPayload.contains("requestId")) {
-                    log.info("收到消息: {}", decryptedPayload);
-                    // 处理命令响应消息
-                    try {
-                        JSONObject responseJson = JSONObject.parseObject(decryptedPayload);
-                        String requestId = responseJson.getString("requestId");
-                        String responseMessage = responseJson.getString("message");
-                        String responseType = responseJson.getString("type");
-                        JSONObject responseData = responseJson.getJSONObject("data");
-                        
-                        if (requestId != null) {
-                            CompletableFuture<GostDto> future = pendingRequests.remove(requestId);
-
-                            if (future != null) {
-                                GostDto result = new GostDto();
-                                
-                                // 根据响应类型处理不同的数据
-                                if ("PingResponse".equals(responseType) && responseData != null) {
-                                    // 特殊处理ping响应，将完整的响应数据返回
-                                    result.setMsg(responseMessage != null ? responseMessage : "OK");
-                                    result.setData(responseData); // 保存ping详细结果
-                                } else {
-                                    // 其他类型的响应
-                                    result.setMsg(responseMessage != null ? responseMessage : "无响应消息");
-                                    if (responseData != null) {
-                                        result.setData(responseData);
-                                    }
-                                }
-                                
-                                future.complete(result);
-                            }
-                        }
-                    } catch (Exception e) {
-                        log.info("处理响应消息失败: {}", e.getMessage(), e);
-                    }
-                } else {
-                    log.info("收到消息: {}", decryptedPayload);
-                }
-
-                // 如果是节点类型，转发消息给其他会话
-                if (Objects.equals(type, "1")) {
-                    JSONObject jsonObject = new JSONObject();
-                    jsonObject.put("id", id);
-                    jsonObject.put("type", "info");
-                    jsonObject.put("data", decryptedPayload);
-                    String broadcastMessage = jsonObject.toJSONString();
-                    
-                    // 异步处理广播消息，避免阻塞当前线程
-                    for (WebSocketSession targetSession : activeSessions) {
-                        if (targetSession != null && targetSession.isOpen() && !targetSession.equals(session)) {
-                            sendToAdmin(targetSession, broadcastMessage);
-                        }
-                    }
+            JSONObject payload = JSON.parseObject(decryptMessageIfNeeded(message.getPayload(), secret));
+            if (payload.containsKey("requestId")) {
+                completeCommand(session, payload);
+                return;
+            }
+            if (!(payload.get("memory_usage") instanceof Number)) {
+                return;
+            }
+            sendToUser(session, "{\"type\":\"call\"}", secret);
+            JSONObject metrics = new JSONObject();
+            for (String field : List.of("memory_usage", "cpu_usage", "uptime", "bytes_received", "bytes_transmitted")) {
+                if (payload.get(field) instanceof Number value) {
+                    metrics.put(field, value);
                 }
             }
-        } catch (Exception e) {
-            log.info("处理WebSocket消息时发生异常: {}", e.getMessage(), e);
+            JSONObject event = new JSONObject();
+            event.put("id", nodeId.toString());
+            event.put("type", "info");
+            event.put("data", metrics);
+            broadcastMessage(event.toJSONString());
+        } catch (RuntimeException e) {
+            log.warn("节点 {} 消息无效，已断开", nodeId);
+            session.close(CloseStatus.BAD_DATA);
+        }
+    }
+
+    private void completeCommand(WebSocketSession session, JSONObject response) {
+        String requestId = response.getString("requestId");
+        PendingCommand command = requestId == null ? null : pendingRequests.get(requestId);
+        if (command == null || !command.sessionId().equals(session.getId())
+                || !command.responseType().equals(response.getString("type"))) {
+            return;
+        }
+        GostDto result = new GostDto();
+        String message = response.getString("message");
+        result.setMsg(message == null ? "无响应消息" : message);
+        result.setData(response.getJSONObject("data"));
+        if (pendingRequests.remove(requestId, command)) {
+            command.result().complete(result);
         }
     }
 
@@ -456,7 +443,20 @@ public class WebSocketServer extends TextWebSocketHandler {
         if (session == null) {
             return;
         }
-        if (!isAdminSessionAuthorized(session)) {
+        if (validateAdminSession(session, false)) {
+            sendToUser(session, message);
+        }
+    }
+
+    @Scheduled(fixedDelayString = "${ws-session-sweep-ms:30000}")
+    public void recheckAdminSessions() {
+        for (WebSocketSession session : activeSessions) {
+            validateAdminSession(session, true);
+        }
+    }
+
+    private static boolean validateAdminSession(WebSocketSession session, boolean force) {
+        if (!isAdminSessionAuthorized(session, force)) {
             log.info("管理端 WebSocket 连接的 token 已失效，断开 [sessionId={}]", session.getId());
             try {
                 session.close(CloseStatus.POLICY_VIOLATION.withReason("token invalid"));
@@ -464,19 +464,19 @@ public class WebSocketServer extends TextWebSocketHandler {
                 // 关闭失败也照样清理
             }
             cleanupSession(session);
-            return;
+            return false;
         }
-        sendToUser(session, message);
+        return true;
     }
 
-    private static boolean isAdminSessionAuthorized(WebSocketSession session) {
+    private static boolean isAdminSessionAuthorized(WebSocketSession session, boolean force) {
         Object token = session.getAttributes().get("authToken");
         if (!(token instanceof String) || tokenAuthChecker == null) {
             return false;
         }
         long now = System.currentTimeMillis();
         Object checkedAt = session.getAttributes().get("authCheckedAt");
-        if (checkedAt instanceof Long && now - (Long) checkedAt < adminTokenRecheckMs) {
+        if (!force && checkedAt instanceof Long && now - (Long) checkedAt < adminTokenRecheckMs) {
             return true;
         }
         boolean active = tokenAuthChecker.isActive((String) token);
@@ -512,7 +512,7 @@ public class WebSocketServer extends TextWebSocketHandler {
         
         // 创建CompletableFuture用于等待响应
         CompletableFuture<GostDto> future = new CompletableFuture<>();
-        pendingRequests.put(requestId, future);
+        pendingRequests.put(requestId, new PendingCommand(nodeSession.getId(), type + "Response", future));
         
         // 获取节点密钥用于加密
         String nodeSecret = (String) nodeSession.getAttributes().get("nodeSecret");
@@ -525,7 +525,7 @@ public class WebSocketServer extends TextWebSocketHandler {
             sendToUser(nodeSession, data.toJSONString(), nodeSecret);
             GostDto result = future.get(10, TimeUnit.SECONDS);
             
-            log.info("成功发送消息到节点 {} 并收到响应: {}", node_id, result.getMsg());
+            log.debug("节点 {} 已响应 {}", node_id, type);
             return result;
             
         } catch (Exception e) {

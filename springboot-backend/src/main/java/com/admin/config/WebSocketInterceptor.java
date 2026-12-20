@@ -1,7 +1,7 @@
 package com.admin.config;
 
 
-import com.admin.common.utils.IpUtils;
+import com.admin.common.utils.AdminSocketTickets;
 import com.admin.common.utils.JwtUtil;
 import com.admin.common.utils.TokenAuthChecker;
 import com.admin.entity.Node;
@@ -10,6 +10,7 @@ import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.server.ServerHttpRequest;
+import org.springframework.web.socket.WebSocketHttpHeaders;
 import org.springframework.http.server.ServerHttpResponse;
 import org.springframework.http.server.ServletServerHttpRequest;
 import org.springframework.web.socket.WebSocketHandler;
@@ -30,6 +31,9 @@ public class WebSocketInterceptor extends HttpSessionHandshakeInterceptor {
 
     @Resource
     TokenAuthChecker tokenAuthChecker;
+
+    @Resource
+    AdminSocketTickets tickets;
 
     @Override
     public void afterHandshake(ServerHttpRequest request, ServerHttpResponse response, WebSocketHandler wsHandler, Exception ex) {
@@ -61,12 +65,21 @@ public class WebSocketInterceptor extends HttpSessionHandshakeInterceptor {
             attributes.put("socks",socks);
             log.info("节点 {} 通过验证，版本: {}", node.getId(), version);
             // 不在这里更新状态，等到连接建立后再统一更新
-        }else {
-            boolean b = tokenAuthChecker.isActive(secret);
-            if (!b) return false;
-            attributes.put("id", JwtUtil.getUserIdFromToken(secret));
-            // 连接建立后发送消息前还要复查，见 WebSocketServer.sendToAdmin
-            attributes.put("authToken", secret);
+        } else {
+            if (!"0".equals(type) || secret != null) {
+                return false;
+            }
+            WebSocketHttpHeaders headers = new WebSocketHttpHeaders(request.getHeaders());
+            var protocols = headers.getSecWebSocketProtocol();
+            if (protocols.size() != 2 || !AdminSocketTickets.PROTOCOL.equals(protocols.get(0))) {
+                return false;
+            }
+            String token = tickets.redeem(protocols.get(1), headers.getOrigin());
+            if (token == null || !tokenAuthChecker.isActive(token) || JwtUtil.getRoleIdFromToken(token) != 0) {
+                return false;
+            }
+            attributes.put("id", JwtUtil.getUserIdFromToken(token));
+            attributes.put("authToken", token);
             attributes.put("authCheckedAt", System.currentTimeMillis());
         }
         attributes.put("type", type);

@@ -30,6 +30,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
+import org.springframework.web.socket.WebSocketHttpHeaders;
+import java.net.URI;
 import org.springframework.web.socket.client.standard.StandardWebSocketClient;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
 
@@ -68,6 +70,7 @@ class PanelIT {
         r.add("spring.datasource.password", () -> env("FLIT_IT_DB_PASSWORD", "gosttest"));
         r.add("jwt-secret", () -> "integration-test-jwt-secret");
         r.add("ws-token-recheck-ms", () -> "0");
+        r.add("ws-session-sweep-ms", () -> "500");
         r.add("log-dir", () -> env("FLIT_IT_LOG_DIR", System.getProperty("java.io.tmpdir") + "/flit-it-logs"));
     }
 
@@ -495,13 +498,43 @@ class PanelIT {
         }
     }
 
+    private WebSocketSession monitor(String ticket, TextWebSocketHandler handler) throws Exception {
+        WebSocketHttpHeaders headers = new WebSocketHttpHeaders();
+        headers.setSecWebSocketProtocol(List.of("flit.monitor.v1", ticket));
+        return new StandardWebSocketClient().doHandshake(handler, headers,
+                URI.create("ws://127.0.0.1:" + port + "/system-info?type=0")).get(5, TimeUnit.SECONDS);
+    }
+
     @Test
-    void adminWebSocketIsClosedOnceUserIsDisabled() throws Exception {
+    void monitoringRequiresAdminAndSingleUseTicket() throws Exception {
+        user("viewer", md5("Passw0rd!"), 100, 0);
+        String viewerToken = login("viewer", "Passw0rd!");
+        assertEquals(403, post("/api/v1/node/monitor-ticket", viewerToken, "{}").getIntValue("code"));
+        String token = adminToken();
+        String ticket = post("/api/v1/node/monitor-ticket", token, "{}").getString("data");
+        assertNotNull(ticket);
+        assertNotEquals(token, ticket);
+        WebSocketSession first = monitor(ticket, new TextWebSocketHandler());
+        try {
+            assertEquals("flit.monitor.v1", first.getAcceptedProtocol());
+            assertThrows(ExecutionException.class, () -> monitor(ticket, new TextWebSocketHandler()));
+            assertThrows(ExecutionException.class, () -> new StandardWebSocketClient()
+                    .doHandshake(new TextWebSocketHandler(), "ws://127.0.0.1:" + port
+                            + "/system-info?type=0&secret=" + token).get(5, TimeUnit.SECONDS));
+        } finally {
+            first.close();
+        }
+    }
+
+    @Test
+    void idleAdminWebSocketIsClosedOnceUserIsDisabled() throws Exception {
         long u = user("ws-user", md5("Passw0rd!"), 100, 0);
+        jdbc.update("UPDATE `user` SET role_id=0 WHERE id=?", u);
         String token = login("ws-user", "Passw0rd!");
+        String ticket = post("/api/v1/node/monitor-ticket", token, "{}").getString("data");
         BlockingQueue<String> received = new LinkedBlockingQueue<>();
         CompletableFuture<CloseStatus> closed = new CompletableFuture<>();
-        WebSocketSession ws = new StandardWebSocketClient().doHandshake(new TextWebSocketHandler() {
+        WebSocketSession ws = monitor(ticket, new TextWebSocketHandler() {
             @Override
             protected void handleTextMessage(WebSocketSession s, TextMessage m) {
                 received.add(m.getPayload());
@@ -511,13 +544,12 @@ class PanelIT {
             public void afterConnectionClosed(WebSocketSession s, CloseStatus status) {
                 closed.complete(status);
             }
-        }, "ws://127.0.0.1:" + port + "/system-info?type=0&secret=" + token).get(10, TimeUnit.SECONDS);
+        });
         try {
-            node.sendRaw("{\"probe\":1}");
+            node.sendRaw("{\"memory_usage\":1}");
             assertNotNull(received.poll(5, TimeUnit.SECONDS), "有效 token 时应收到节点推送");
             jdbc.update("UPDATE `user` SET status=0 WHERE id=?", u);
-            node.sendRaw("{\"probe\":2}");
-            closed.get(5, TimeUnit.SECONDS);
+            assertEquals(1008, closed.get(5, TimeUnit.SECONDS).getCode());
         } finally {
             if (ws.isOpen()) ws.close();
         }
