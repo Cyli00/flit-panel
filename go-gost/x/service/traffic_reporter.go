@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sync/atomic"
 	"time"
 
 	"github.com/go-gost/core/observer/stats"
@@ -15,12 +14,6 @@ import (
 	"github.com/go-gost/x/config"
 	xstats "github.com/go-gost/x/observer/stats"
 )
-
-var management atomic.Pointer[agent.Client]
-
-func SetManagement(client *agent.Client) {
-	management.Store(client)
-}
 
 type trafficReport struct {
 	N     string `json:"n"`
@@ -84,7 +77,7 @@ func (r *trafficReporter) attempt(ctx context.Context, send func(context.Context
 }
 
 func StartConfigReporter(ctx context.Context) {
-	client := management.Load()
+	client := agent.Management()
 	if client == nil {
 		return
 	}

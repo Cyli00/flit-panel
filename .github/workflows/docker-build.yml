@@ -47,11 +47,6 @@ jobs:
           cache-dependency-path: |
             go-gost/go.sum
             go-gost/x/go.sum
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
-        with:
-          distribution: temurin
-          java-version: '21'
-          cache: maven
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: '20.19.0'
@@ -76,8 +71,13 @@ jobs:
           git archive 9b5ccdb1f428454695bd81c034324aaa58eb91b8 go-gost | tar -x -C "$RUNNER_TEMP"
           (cd "$RUNNER_TEMP/go-gost" && go build -mod=readonly -o "$RUNNER_TEMP/agents/old-gost" .)
           cd go-gost
-          go test -mod=readonly ./... github.com/go-gost/x/agent github.com/go-gost/x/service github.com/go-gost/x/socket
+          go mod verify
+          go vet -mod=readonly ./...
+          go test -mod=readonly -timeout=90s ./...
+          (cd x && go mod verify && go vet -mod=readonly ./... && go test -mod=readonly -timeout=90s ./...)
+          git diff --exit-code -- go.mod go.sum x/go.mod x/go.sum
           go build -mod=readonly -o "$RUNNER_TEMP/agents/new-gost" .
+          GOOS=linux GOARCH=arm64 go build -mod=readonly -trimpath -o "$RUNNER_TEMP/agents/gost-arm64" .
       - name: Check backend against disposable MySQL
         env:
           MYSQL_CONTAINER: ${{ job.services.mysql.id }}
@@ -91,8 +91,12 @@ jobs:
           for run in 1 2; do
             for sql in doc/migrations/*.sql; do query < "$sql"; done
           done
-          cd springboot-backend
-          mvn -B -ntp verify -Dtest='PasswordUtilTest,LogAspectMaskTest,PanelIT'
+          docker run --rm --network host --user "$(id -u):$(id -g)" \
+            -e FLIT_IT_DB_URL -e FLIT_IT_DB_USER -e FLIT_IT_DB_PASSWORD -e FLIT_AGENT_BIN=/agents \
+            -e MAVEN_USER_HOME=/tmp/.m2 -e MAVEN_CONFIG=/tmp/.m2 -e MAVEN_OPTS=-Duser.home=/tmp \
+            -v "$FLIT_AGENT_BIN:/agents:ro" -v "$PWD/springboot-backend:/app" -w /app \
+            maven:3.10.3-eclipse-temurin-21@sha256:f730a52ec8fe6a7d1de467e7e06f5dc002691ef6c631ef6b7fb166f56b6e1ba2 \
+            timeout 900 ./mvnw -B -ntp verify -Dtest='PasswordUtilTest,LogAspectMaskTest,PanelIT'
       - name: Check frontend
         working-directory: vite-frontend
         run: npm ci && npm run build

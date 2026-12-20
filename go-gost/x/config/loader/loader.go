@@ -217,6 +217,12 @@ func register(cfg *config.Config) error {
 		registry.ServiceRegistry().Unregister(name)
 	}
 	for _, svcCfg := range cfg.Services {
+		if svcCfg.Metadata["paused"] == true {
+			if err := registry.ServiceRegistry().Register(svcCfg.Name, pausedService(svcCfg.Addr)); err != nil {
+				return err
+			}
+			continue
+		}
 		svc, err := service_parser.ParseService(svcCfg)
 		if err != nil {
 			return err
