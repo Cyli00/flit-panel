@@ -16,6 +16,12 @@ spring:
     multipart:
       max-file-size: 50MB
       max-request-size: 50MB
+  web:
+    error:
+      whitelabel:
+        enabled: false
+      include-message: never
+      include-binding-errors: never
   lifecycle:
     timeout-per-shutdown-phase: 30s
 
@@ -25,11 +31,6 @@ server:
     uri-encoding: UTF-8
     max-connections: 2000
   shutdown: graceful
-  error:
-    whitelabel:
-      enabled: false
-    include-message: never
-    include-binding-errors: never
 
 mybatis-plus:
   mapper-locations: classpath*:/mapper/**Mapper.xml

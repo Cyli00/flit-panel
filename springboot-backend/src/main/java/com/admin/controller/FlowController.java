@@ -61,7 +61,7 @@ public class FlowController {
             result = accounting.record(identity, report);
         } catch (ArithmeticException | DataIntegrityViolationException e) {
             log.warn("节点 {} 的流量计数越界或约束冲突，已回滚", identity.nodeId());
-            return ResponseEntity.unprocessableEntity().build();
+            return ResponseEntity.unprocessableContent().build();
         } catch (TransientDataAccessException e) {
             return ResponseEntity.status(503).build();
         }
