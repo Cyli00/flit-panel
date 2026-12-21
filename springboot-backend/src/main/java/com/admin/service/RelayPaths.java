@@ -34,7 +34,7 @@ public class RelayPaths {
             return reuse ? AgentPeers.POOL : "ptls";
         }
     }
-    public record Port(long nodeId, String ip, int port, int hop) {}
+    public record Port(long nodeId, String ip, int port, int hop, String nodeName) {}
 
     public static boolean managed(Tunnel t) {
         return t != null && PATH.equals(t.getProtocol());
@@ -186,6 +186,13 @@ public class RelayPaths {
         return result;
     }
 
+    public void updateEntry(Forward before, Forward after, Tunnel tunnel) {
+        if (Objects.equals(before.getInPort(), after.getInPort())) return;
+        if (jdbc.update("UPDATE forward_port SET port=? WHERE forward_id=? AND node_id=? AND port=?",
+                after.getInPort(), before.getId(), tunnel.getInNodeId(), before.getInPort()) != 1)
+            throw new RequestRejectedException("入口端口已变化，请刷新重试");
+    }
+
     @Transactional
     public void rebind(Forward forward, Tunnel tunnel, Map<Long,Integer> extra) {
         jdbc.update("DELETE FROM forward_port WHERE forward_id=?", forward.getId());
@@ -212,12 +219,12 @@ public class RelayPaths {
             var batch = keys.subList(start, Math.min(start + 500, keys.size()));
             String ids = String.join(",", Collections.nCopies(batch.size(), "?"));
             jdbc.query("""
-                    SELECT p.forward_id, p.node_id, n.ip, p.port, c.inx FROM forward_port p
+                    SELECT p.forward_id, p.node_id, IF(c.inx=0,n.ip,n.server_ip), p.port, c.inx, n.name FROM forward_port p
                     JOIN `forward` f ON f.id=p.forward_id JOIN tunnel t ON f.tunnel_id=t.id
                     JOIN chain_tunnel c ON c.tunnel_id=t.id AND c.node_id=p.node_id
                     JOIN node n ON n.id=p.node_id WHERE t.protocol='flit-path' AND p.forward_id IN (""" + ids +
                     ") AND (c.inx=0 OR ?) ORDER BY c.inx,c.position_in_group", rs -> {
-                visible.get(rs.getLong(1)).getPorts().add(new Port(rs.getLong(2), rs.getString(3), rs.getInt(4), rs.getInt(5)));
+                visible.get(rs.getLong(1)).getPorts().add(new Port(rs.getLong(2), rs.getString(3), rs.getInt(4), rs.getInt(5), admin ? rs.getString(6) : null));
             }, java.util.stream.Stream.concat(batch.stream(), java.util.stream.Stream.of(admin)).toArray());
         }
     }

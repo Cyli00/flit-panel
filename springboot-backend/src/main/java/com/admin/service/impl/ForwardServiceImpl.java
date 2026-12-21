@@ -286,11 +286,8 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
             updatedForward.setOutPort(existForward.getOutPort());
             return deploy.edit(existForward, updatedForward, tunnel, name, userTunnel == null ? null : userTunnel.getSpeedId(),
                     () -> transactions.execute(status -> {
-                        var extra = paths.ports(existForward.getId());
-                        extra.remove(tunnel.getInNodeId());
-                        extra.remove(tunnel.getOutNodeId());
                         if (!this.updateById(updatedForward)) return R.err("转发已变化");
-                        paths.rebind(updatedForward, tunnel, extra);
+                        paths.updateEntry(existForward, updatedForward, tunnel);
                         return R.ok();
                     }));
         }

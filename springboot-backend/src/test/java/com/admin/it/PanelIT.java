@@ -1104,7 +1104,11 @@ class PanelIT {
             assertEquals(7, jdbc.queryForObject("SELECT COUNT(*) FROM forward_port WHERE forward_id=?", Integer.class,id));
             var listing = post("/api/v1/forward/list",token,Map.of());
             assertEquals(0,listing.getIntValue("code"),listing.getString("msg"));
-            assertEquals(7,listing.getJSONArray("data").getJSONObject(0).getJSONArray("ports").size());
+            var ports = listing.getJSONArray("data").getJSONObject(0).getJSONArray("ports");
+            assertEquals(7, ports.size());
+            assertEquals("hop2", ports.getJSONObject(2).getString("nodeName"));
+            var available = post("/api/v1/tunnel/user/tunnel",token,Map.of()).getJSONArray("data");
+            assertEquals("19000,19005-19008",available.getJSONObject(0).getString("inNodePortRange"));
             try (var occupied = new java.net.ServerSocket(19025)) {
                 var conflict = post("/api/v1/forward/create",token,Map.of("name","busy","tunnelId",t,"remoteAddr",address));
                 assertNotEquals(0,conflict.getIntValue("code"));
@@ -1146,9 +1150,17 @@ class PanelIT {
             agents.get(2).start(false);
             online(ids[2], agents.get(2), "1.3.0");
             if (padded) awaitPadding(temp.resolve("hop2"),policy.getString("text"));
+            if (padded) {
+                for (int attempt = 0; attempt < 50; attempt++) {
+                    if (post("/api/v1/padding/list",token,Map.of()).getJSONArray("data").getJSONObject(0).getIntValue("pending") == 0) break;
+                    Thread.sleep(200);
+                }
+                assertEquals(0,post("/api/v1/padding/list",token,Map.of()).getJSONArray("data").getJSONObject(0).getIntValue("pending"));
+            }
             var edit = post("/api/v1/forward/update",token,Map.of("id",id,"userId",1,"name","edit","tunnelId",t,
                     "inPort",19005,"remoteAddr",address,"strategy","round"));
             assertEquals(0,edit.getIntValue("code"),edit.getString("msg"));
+            if (padded) assertEquals(0,post("/api/v1/padding/list",token,Map.of()).getJSONArray("data").getJSONObject(0).getIntValue("pending"));
             LiveAgent.assertPortClosed(19000);
             LiveAgent.tcpRoundTrip(19005,echo);
             LiveAgent.udpRoundTrip(19010,udp);

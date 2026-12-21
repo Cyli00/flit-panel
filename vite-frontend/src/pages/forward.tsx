@@ -53,7 +53,7 @@ interface Forward {
   tunnelId: number;
   tunnelName: string;
   inIp: string;
-  ports?: { nodeId: number; ip: string; port: number; hop: number }[];
+  ports?: { nodeId: number; nodeName?: string; ip: string; port: number; hop: number }[];
   inPort: number;
   remoteAddr: string;
   interfaceName?: string;
@@ -74,6 +74,7 @@ interface Tunnel {
   inNodePortSta?: number;
   inNodePortEnd?: number;
   inNodePortRange?: string;
+  protocol?: string;
 }
 
 function allowedPorts(tunnel?: Tunnel | null) {
@@ -461,6 +462,9 @@ export default function ForwardPage() {
   };
 
   // 编辑转发
+  const isPath = (forward: Forward) => !!forward.ports?.length ||
+    tunnels.some(t => t.id === forward.tunnelId && t.protocol === "flit-path");
+
   const handleEdit = (forward: Forward) => {
     setIsEdit(true);
     setForm({
@@ -703,29 +707,10 @@ export default function ForwardPage() {
 
   // 格式化入口地址
   const formatInAddress = (ipString: string, port: number): string => {
-    if (!ipString || !port) return '';
-    
-    const ips = ipString.split(',').map(ip => ip.trim()).filter(ip => ip);
-    if (ips.length === 0) return '';
-    
-    if (ips.length === 1) {
-      const ip = ips[0];
-      if (ip.includes(':') && !ip.startsWith('[')) {
-        return `[${ip}]:${port}`;
-      } else {
-        return `${ip}:${port}`;
-      }
-    }
-    
-    const firstIp = ips[0];
-    let formattedFirstIp;
-    if (firstIp.includes(':') && !firstIp.startsWith('[')) {
-      formattedFirstIp = `[${firstIp}]`;
-    } else {
-      formattedFirstIp = firstIp;
-    }
-    
-    return `${formattedFirstIp}:${port} (+${ips.length - 1})`;
+    const ips = ipString?.split(',').map(ip => ip.trim()).filter(Boolean);
+    if (!ips?.length) return String(port);
+    const host = ips[0].includes(':') && !ips[0].startsWith('[') ? `[${ips[0]}]` : ips[0];
+    return `${host}:${port}` + (ips.length > 1 ? ` (+${ips.length - 1})` : "");
   };
 
   // 格式化远程地址
@@ -748,8 +733,11 @@ export default function ForwardPage() {
 
   // 显示地址列表弹窗
   const showAddressModal = (addressString: string, port: number | null, title: string) => {
-    if (!addressString) return;
-    
+    if (!addressString) {
+      if (port) copyToClipboard(String(port), title);
+      return;
+    }
+
     let addresses: string[];
     if (port !== null) {
       // 入口地址处理
@@ -1155,11 +1143,6 @@ export default function ForwardPage() {
 
   // 可拖拽的转发卡片组件
   const SortableForwardCard = ({ forward }: { forward: Forward }) => {
-    // 确保 forward 对象有效
-    if (!forward || !forward.id) {
-      return null;
-    }
-
     const {
       attributes,
       listeners,
@@ -1234,8 +1217,8 @@ export default function ForwardPage() {
           <div className="space-y-2">
             {/* 地址信息 */}
             <div className="space-y-1">
-              <div 
-                className={`cursor-pointer px-2 py-1 bg-default-50 dark:bg-default-100/50 rounded border border-default-200 dark:border-default-300 transition-colors duration-200 ${
+              <button type="button"
+                className={`block w-full text-left cursor-pointer px-2 py-1 bg-default-50 dark:bg-default-100/50 rounded border border-default-200 dark:border-default-300 transition-colors duration-200 ${
                   hasMultipleAddresses(forward.inIp) ? 'hover:bg-default-100 dark:hover:bg-default-200/50' : ''
                 }`}
                 onClick={() => showAddressModal(forward.inIp, forward.inPort, '入口端口')}
@@ -1254,16 +1237,16 @@ export default function ForwardPage() {
                     </svg>
                   )}
                 </div>
-              </div>
+              </button>
               
               {forward.ports?.slice(1).map(p => (
                 <button type="button" key={p.nodeId} className="block w-full truncate rounded bg-default-50 px-2 py-1 text-left text-xs"
                   onClick={() => showAddressModal(p.ip, p.port, p.hop ? "节点端口" : "入口端口")}>
-                  {p.hop ? `第 ${p.hop} 跳 · #${p.nodeId}` : "其他入口"}　{formatInAddress(p.ip, p.port)}
+                  {p.hop ? `第 ${p.hop} 跳` : "其他入口"}{p.nodeName && ` · ${p.nodeName}`}　{formatInAddress(p.ip, p.port)}
                 </button>
               ))}
-              <div 
-                className={`cursor-pointer px-2 py-1 bg-default-50 dark:bg-default-100/50 rounded border border-default-200 dark:border-default-300 transition-colors duration-200 ${
+              <button type="button"
+                className={`block w-full text-left cursor-pointer px-2 py-1 bg-default-50 dark:bg-default-100/50 rounded border border-default-200 dark:border-default-300 transition-colors duration-200 ${
                   hasMultipleAddresses(forward.remoteAddr) ? 'hover:bg-default-100 dark:hover:bg-default-200/50' : ''
                 }`}
                 onClick={() => showAddressModal(forward.remoteAddr, null, '目标地址')}
@@ -1282,7 +1265,7 @@ export default function ForwardPage() {
                     </svg>
                   )}
                 </div>
-              </div>
+              </button>
             </div>
 
             {/* 统计信息 */}
@@ -1307,6 +1290,8 @@ export default function ForwardPage() {
               size="sm"
               variant="flat"
               color="primary"
+              isDisabled={isPath(forward) && forward.status !== 1}
+              title={isPath(forward) && forward.status !== 1 ? "请先恢复链路再编辑" : undefined}
               onPress={() => handleEdit(forward)}
               className="flex-1 min-h-8"
               startContent={
@@ -1593,6 +1578,8 @@ export default function ForwardPage() {
                     
                     <Select
                       label="选择隧道"
+                      isDisabled={isEdit && selectedTunnel?.protocol === "flit-path"}
+                      disabledKeys={isEdit ? tunnels.filter(t => t.protocol === "flit-path" && t.id !== form.tunnelId).map(t => String(t.id)) : []}
                       placeholder="请选择关联的隧道"
                       selectedKeys={form.tunnelId ? [form.tunnelId.toString()] : []}
                       onSelectionChange={(keys) => {
@@ -1709,7 +1696,7 @@ export default function ForwardPage() {
                 </ModalHeader>
                 <ModalBody>
                   <p className="text-default-600">
-                    确定要删除转发 <span className="font-semibold text-foreground">"{forwardToDelete?.name}"</span> 吗？
+                    确定要删除转发 <span className="font-semibold text-foreground">“{forwardToDelete?.name}”</span> 吗？
                   </p>
                   <p className="text-small text-default-500 mt-2">
                     此操作无法撤销，删除后该转发将永久消失。
