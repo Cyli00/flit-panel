@@ -17,13 +17,16 @@ import toast from 'react-hot-toast';
 import { 
   createTunnel, 
   getTunnelList, 
-  upgradeRelay,
   updateTunnel, 
   deleteTunnel,
   getNodeList,
 } from "@/api";
 
-type Hop = { nodes: number[]; strategy: string; paddingConfigId?: number; reuse?: boolean };
+const protocols = ["ptls", "tls", "wss", "tcp", "mwss", "mtcp"];
+type Transport = { protocol: string; paddingConfigId?: number; reuse?: boolean };
+type Hop = Partial<Transport> & { nodes: number[]; strategy: string };
+const protocolName = ({ protocol, reuse }: Partial<Transport>) =>
+  protocol === "flit-tls" ? "旧版双向 TLS" : reuse ? "PTLS 复用" : protocol?.toUpperCase();
 const strategies: Record<string, string> = { fifo: "顺序主备", round: "轮询", rand: "随机" };
 const hopLabel = (index: number, length: number) => index === 0 ? "入口" : index === length - 1 ? "出口" : "中转 " + index;
 const emptyHop = (): Hop => ({ nodes: [], strategy: "fifo" });
@@ -56,14 +59,13 @@ interface Node {
   status: number; // 1: 在线, 0: 离线
 }
 
-interface TunnelForm {
+interface TunnelForm extends Transport {
   hops?: Hop[];
   id?: number;
   name: string;
   type: number;
   inNodeId: number | null;
   outNodeId?: number | null;
-  protocol: string;
   tcpListenAddr: string;
   udpListenAddr: string;
   interfaceName?: string;
@@ -81,8 +83,6 @@ export default function TunnelPage() {
   // 模态框状态
   const [modalOpen, setModalOpen] = useState(false);
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
-  const [upgrade, setUpgrade] = useState<Tunnel | null>(null);
-  const [switching, setSwitching] = useState(false);
   const [isEdit, setIsEdit] = useState(false);
   const [submitLoading, setSubmitLoading] = useState(false);
   const [deleteLoading, setDeleteLoading] = useState(false);
@@ -113,7 +113,7 @@ export default function TunnelPage() {
   const ready = (id?: number | null) =>
     nodes.some((node) => node.id === id && node.status === 1 && node.management === "mtls");
 
-  const needsSecure = !isEdit && form.type === 2 && form.protocol === "flit-tls";
+  const needsSecure = !isEdit && form.type === 2 && (!!form.hops || form.protocol === "ptls");
   const primaryOptions = (other?: number | null) => nodes.map(node => (
     <SelectItem key={String(node.id)} textValue={nodeLabel(node)}>
       {nodeLabel(node)}{other === node.id ? " · 已选用" : ""}
@@ -122,15 +122,23 @@ export default function TunnelPage() {
   const primaryDisabled = (other?: number | null) => nodes
     .filter(node => node.id === other || (needsSecure && !ready(node.id))).map(node => String(node.id));
 
+  const exitIndex = form.hops ? form.hops.length - 1 : 1;
+  const exitTransport = { protocol: form.protocol, paddingConfigId: form.paddingConfigId, reuse: form.reuse };
+  const route = (form.hops ?? [emptyHop(), emptyHop()]).map((hop, i) => {
+    const primary = i === 0 ? form.inNodeId : i === exitIndex ? form.outNodeId : null;
+    return {
+      ...hop,
+      ...(i === exitIndex && (!isEdit || !form.hops) ? exitTransport : {}),
+      nodes: primary && !isEdit ? [primary, ...hop.nodes] : hop.nodes
+    };
+  });
+
   const linkIssue = (index: number, reuse: boolean) => {
-    if (!form.hops || !index) return "";
-    for (const i of [index - 1, index]) {
-      const primary = i === 0 ? form.inNodeId : i === form.hops.length - 1 ? form.outNodeId : null;
-      const group = form.hops[i].nodes;
-      const members = primary ? [primary, ...group] : group;
-      if (!members.length) return "请先选择相邻两组节点";
-      for (const id of members) {
+    for (const group of route.slice(index - 1, index + 1)) {
+      if (!group.nodes.length) return "请先选择相邻两组节点";
+      for (const id of group.nodes) {
         const node = nodes.find(n => n.id === id);
+        if (!ready(id)) return "PTLS 需要相邻两组节点安全接入并在线";
         if (!node?.ptls || (reuse && !node.ptlsPool))
           return `${node?.name ?? "节点"} 未声明支持 ${reuse ? "PTLS 连接复用" : "PTLS"}`;
       }
@@ -138,22 +146,46 @@ export default function TunnelPage() {
     return "";
   };
 
-  const secureTunnel = async () => {
-    if (!upgrade?.protocol || switching) return;
-    setSwitching(true);
-    try {
-      const result = await upgradeRelay(upgrade.id, upgrade.protocol);
-
-      if (result.code === 0) {
-        setUpgrade(null);
-        toast.success("已启用节点间双向验证");
-        await loadData();
-      } else {
-        toast.error(result.msg || "未收到两端确认，请检查隧道");
-      }
-    } finally {
-      setSwitching(false);
-    }
+  const protocolFields = (index: number, change: (patch: Partial<Transport>) => void) => {
+    const { protocol, paddingConfigId, reuse } = route[index];
+    const ptls = protocol === "ptls";
+    const issue = ptls && (linkIssue(index, false) || linkIssue(index, true));
+    return (
+      <>
+        <Select variant="bordered" label={index === exitIndex ? "协议类型" : "接入协议"} disallowEmptySelection
+          selectedKeys={protocol ? [protocol] : []} disabledKeys={isEdit ? ["ptls"] : []}
+          description={ptls ? "新建或复用连接时需面板在线授权。" :
+            (protocol === "tcp" || protocol === "mtcp" ? "明文传输，不核验节点身份。" : "不核验两端节点身份。") +
+            (isEdit ? "切换到 PTLS 请新建隧道。" : "")}
+          onSelectionChange={keys => {
+            const next = Array.from(keys)[0];
+            if (next && next !== protocol) change({ protocol: String(next), paddingConfigId: undefined, reuse: false });
+          }}>
+          {protocols.map(key => <SelectItem key={key}>{key.toUpperCase()}</SelectItem>)}
+        </Select>
+        {ptls && (
+          <>
+            {policies.length ? (
+              <Select variant="bordered" label="Padding 策略" isRequired disallowEmptySelection
+                placeholder="请选择策略" selectedKeys={paddingConfigId ? [String(paddingConfigId)] : []}
+                onSelectionChange={keys => change({ paddingConfigId: Number(Array.from(keys)[0]) })}>
+                {policies.map(p => <SelectItem key={String(p.id)}>{p.name}</SelectItem>)}
+              </Select>
+            ) : (
+              <div className="flex items-center justify-between gap-2 text-sm">
+                请先添加 Padding 策略
+                <PaddingEditor policies={policies} onChange={setPolicies} />
+              </div>
+            )}
+            <div className="space-y-1">
+              <Switch size="sm" isSelected={!!reuse} isDisabled={!!issue && !reuse}
+                onValueChange={reuse => change({ reuse })}>复用空闲 TLS 连接</Switch>
+              {issue && <p className="text-xs text-default-500">{issue}</p>}
+            </div>
+          </>
+        )}
+      </>
+    );
   };
 
   // 表单验证错误
@@ -227,11 +259,8 @@ export default function TunnelPage() {
         newErrors.outNodeId = '隧道转发模式下，入口和出口不能是同一个节点';
       }
       
-      if (form.protocol === "flit-tls" && !isEdit && (!ready(form.inNodeId) || !ready(form.outNodeId))) {
-        newErrors.protocol = "需选择两台已安全接入并在线的节点";
-      }
-      if (!form.protocol) {
-        newErrors.protocol = '请选择协议类型';
+      if (needsSecure && (!ready(form.inNodeId) || !ready(form.outNodeId))) {
+        newErrors.outNodeId = "需选择两台已安全接入并在线的节点";
       }
     }
     
@@ -324,7 +353,9 @@ export default function TunnelPage() {
       type,
       outNodeId: type === 1 ? null : prev.outNodeId,
       hops: undefined,
-      protocol: type === 1 ? 'tls' : 'flit-tls'
+      paddingConfigId: undefined,
+      reuse: false,
+      protocol: type === 1 ? 'tls' : 'ptls'
     }));
   };
 
@@ -335,16 +366,18 @@ export default function TunnelPage() {
     setSubmitLoading(true);
     try {
       const data = { ...form };
-      if (data.hops && !isEdit) {
-        for (const [i, hop] of data.hops.entries()) {
-          const error = hop.paddingConfigId && linkIssue(i, !!hop.reuse);
-          if (error) { toast.error(error); return; }
+      if (data.type === 2 && !isEdit) {
+        for (const [i, hop] of route.entries()) {
+          if (hop.protocol !== "ptls") continue;
+          const error = !policies.some(p => p.id === hop.paddingConfigId)
+            ? "请选择 Padding 策略" : linkIssue(i, !!hop.reuse);
+          if (error) { toast.error(hopLabel(i, route.length) + " · " + error); return; }
         }
-        const last = data.hops.length - 1;
-        data.hops = data.hops.map((hop, i) => {
-          const primary = i === 0 ? data.inNodeId : i === last ? data.outNodeId : null;
-          return primary ? { ...hop, nodes: [primary, ...hop.nodes] } : hop;
-        });
+      }
+      if (data.hops && !isEdit) {
+        data.hops = route;
+        delete data.paddingConfigId;
+        delete data.reuse;
         const ids = data.hops.flatMap(h => h.nodes);
         if (data.hops.some(h => !h.nodes.length || h.nodes.length > 8) || new Set(ids).size !== ids.length || ids.length > 24) {
           toast.error("每组请选择 1–8 个节点，全链最多 24 个，不能重复");
@@ -493,7 +526,7 @@ export default function TunnelPage() {
                               <div className="mb-1 flex items-center justify-between gap-2 text-default-600">
                                 <span className="font-medium">{hopLabel(index, groups.length)}</span>
                                 {index > 0 && (
-                                  <span>{hop.reuse ? 'PTLS 复用' : hop.paddingConfigId ? 'PTLS' : 'mTLS'} · {strategies[hop.strategy]}</span>
+                                  <span>{protocolName(hop)} · {strategies[hop.strategy]}</span>
                                 )}
                               </div>
                               <div className="break-words font-mono">{hop.nodes.map(getNodeName).join(' / ')}</div>
@@ -542,22 +575,7 @@ export default function TunnelPage() {
                       )}
 
                       {tunnel.type === 2 && !tunnel.hops?.length && (
-                        <div className="flex items-center justify-between text-xs gap-2">
-                          {tunnel.protocol === "flit-tls" ? (
-                            <span className="text-success-700">节点间双向验证已启用</span>
-                          ) : (
-                            <>
-                              <span>{tunnel.protocol?.toUpperCase()} · 兼容模式</span>
-                              <Button
-                                size="sm" color="primary" variant="light" className="px-1"
-                                isDisabled={!ready(tunnel.inNodeId) || !ready(tunnel.outNodeId)}
-                                onPress={() => setUpgrade(tunnel)}
-                              >
-                                {ready(tunnel.inNodeId) && ready(tunnel.outNodeId) ? "启用双向验证" : "等待两端安全接入"}
-                              </Button>
-                            </>
-                          )}
-                        </div>
+                        <div className="text-xs text-default-600">{protocolName(tunnel)}</div>
                       )}
 
                       {/* 配置信息 */}
@@ -813,35 +831,11 @@ export default function TunnelPage() {
                         <Divider />
                         <h3 className="text-lg font-semibold">出口配置</h3>
 
-                        <Select
-                          label="协议类型"
-                          placeholder="请选择协议类型"
-                          selectedKeys={[form.hops ? "flit-tls" : form.protocol]}
-                          isDisabled={!!form.hops || (isEdit && form.protocol === "flit-tls")}
-                          disabledKeys={isEdit ? ["flit-tls"] : []}
-                          description={form.hops?.some(hop => hop.paddingConfigId)
-                            ? "每次新建或复用 PTLS 连接都需要面板在线确认授权。"
-                            : form.hops || form.protocol === "flit-tls"
-                            ? "两端需安全接入。面板离线超过 30 秒时可能无法新建连接。"
-                            : "兼容模式不核验两端节点身份，TCP 和 MTCP 为明文。"}
-                          onSelectionChange={(keys) => {
-                            const selectedKey = Array.from(keys)[0] as string;
-                            if (selectedKey) {
-                              setForm(prev => ({ ...prev, protocol: selectedKey }));
-                            }
-                          }}
-                          isInvalid={!!errors.protocol}
-                          errorMessage={errors.protocol}
-                          variant="bordered"
-                        >
-                          <SelectItem key="flit-tls">双向验证 TLS</SelectItem>
-                          <SelectItem key="tls">TLS</SelectItem>
-                          <SelectItem key="wss">WSS</SelectItem>
-                          <SelectItem key="tcp">TCP</SelectItem>
-                          <SelectItem key="mtls">MTLS（多路复用）</SelectItem>
-                          <SelectItem key="mwss">MWSS</SelectItem>
-                          <SelectItem key="mtcp">MTCP</SelectItem>
-                        </Select>
+                        {isEdit && (form.hops || !protocols.includes(form.protocol)) ? (
+                          <Input variant="bordered" label="协议类型" isReadOnly
+                            value={protocolName(form.hops ? route[exitIndex] : form)}
+                            description="变更协议请新建隧道。" />
+                        ) : protocolFields(exitIndex, patch => setForm(prev => ({ ...prev, ...patch })))}
 
                         <Select
                           label="出口节点"
@@ -857,11 +851,11 @@ export default function TunnelPage() {
                           errorMessage={errors.outNodeId}
                           variant="bordered"
                           isDisabled={isEdit}
-                      disabledKeys={primaryDisabled(form.inNodeId)}
-                    >
-                      {primaryOptions(form.inNodeId)}
+                          disabledKeys={primaryDisabled(form.inNodeId)}
+                        >
+                          {primaryOptions(form.inNodeId)}
                         </Select>
-                        {(form.hops || (!isEdit && form.protocol === "flit-tls")) && (
+                        {(form.hops || !isEdit) && (
                           <>
                             <Divider />
                             <div className="flex items-center justify-between gap-2">
@@ -885,8 +879,6 @@ export default function TunnelPage() {
                           const primary = index === 0 ? form.inNodeId : last ? form.outNodeId : null;
                           const blocked = (node: Node) => [form.inNodeId, form.outNodeId].includes(node.id) ||
                             groups.some((group, i) => i !== index && group.nodes.includes(node.id));
-                          const ptlsIssue = linkIssue(index, false);
-                          const reuseIssue = linkIssue(index, true);
                           const policy = policies.find(item => item.id === hop.paddingConfigId);
                           return (
                             <div className="space-y-3" key={index}>
@@ -906,43 +898,26 @@ export default function TunnelPage() {
                                     <p className="break-words">{hop.nodes.map(getNodeName).join(" / ")}</p>
                                     {index > 0 && (
                                       <p className="text-xs text-default-500">
-                                        {hop.paddingConfigId ? (hop.reuse ? "PTLS 复用 · " : "PTLS · ") + (policy?.name ?? "已绑定策略") : "mTLS"} · {strategies[hop.strategy]}
+                                        {protocolName(hop)}{hop.paddingConfigId && " · " + (policy?.name ?? "已绑定策略")} · {strategies[hop.strategy]}
                                       </p>
                                     )}
                                   </div>
                                 ) : (
                                   <>
                                     <Select variant="bordered" selectionMode="multiple" label={middle ? "中转节点" : "附加" + title + "节点"}
+                                      listboxProps={{ escapeKeyBehavior: "none" }}
                                       placeholder={middle ? "选择已安全接入的在线节点" : "可选"}
                                       selectedKeys={hop.nodes.map(String)}
                                       disabledKeys={nodes.filter(n => !hop.nodes.includes(n.id) && (!ready(n.id) || blocked(n))).map(n => String(n.id))}
                                       onSelectionChange={keys => { if (keys !== "all") change({ nodes: Array.from(keys, Number) }); }}>
                                       {nodes.map(n => <SelectItem key={String(n.id)} textValue={n.name}>{nodeLabel(n)}{blocked(n) ? " · 已选用" : ""}</SelectItem>)}
                                     </Select>
+                                    {middle && protocolFields(index, change)}
                                     {index > 0 && (
-                                      <div className="grid gap-3 sm:grid-cols-2">
-                                        <Select variant="bordered" label="接入协议" disallowEmptySelection
-                                          disabledKeys={ptlsIssue ? policies.map(p => String(p.id)) : []}
-                                          description={ptlsIssue || (hop.paddingConfigId && reuseIssue) || undefined}
-                                          selectedKeys={[String(hop.paddingConfigId || 0)]}
-                                          items={[{ id: 0, name: "mTLS" }, ...policies.map(p => ({ id: p.id, name: "PTLS · " + p.name }))]}
-                                          onSelectionChange={keys => {
-                                            const paddingConfigId = Number(Array.from(keys)[0]) || undefined;
-                                            change({ paddingConfigId, reuse: !!paddingConfigId && !!hop.reuse });
-                                          }}>
-                                          {item => <SelectItem key={String(item.id)}>{item.name}</SelectItem>}
-                                        </Select>
                                         <Select variant="bordered" label="上游选路策略" disallowEmptySelection selectedKeys={[hop.strategy]}
                                           onSelectionChange={keys => change({ strategy: String(Array.from(keys)[0]) })}>
                                           {Object.entries(strategies).map(([key, name]) => <SelectItem key={key}>{name}</SelectItem>)}
                                         </Select>
-                                        {!!hop.paddingConfigId && (
-                                          <Switch className="sm:col-span-2" size="sm" isSelected={!!hop.reuse} isDisabled={!!reuseIssue && !hop.reuse}
-                                            onValueChange={reuse => change({ reuse })}>
-                                            复用空闲 TLS 连接
-                                          </Switch>
-                                        )}
-                                      </div>
                                     )}
                                   </>
                                 )}
@@ -951,7 +926,7 @@ export default function TunnelPage() {
                                 <div className="flex justify-center">
                                   <Button size="sm" variant="flat" color="primary" startContent={<PlusIcon className="h-3 w-3" />}
                                     onPress={() => setForm(prev => ({
-                                      ...prev, hops: [...groups.slice(0, index + 1), emptyHop(), ...groups.slice(index + 1)]
+                                      ...prev, hops: [...groups.slice(0, index + 1), { ...emptyHop(), ...exitTransport }, ...groups.slice(index + 1)]
                                     }))}>添加中转</Button>
                                 </div>
                               )}
@@ -976,28 +951,6 @@ export default function TunnelPage() {
                 </ModalFooter>
               </>
             )}
-          </ModalContent>
-        </Modal>
-
-        <Modal
-          isOpen={!!upgrade}
-          backdrop="blur"
-          placement="center"
-          scrollBehavior="inside"
-          isDismissable={!switching}
-          isKeyboardDismissDisabled={switching}
-          onClose={() => { if (!switching) setUpgrade(null); }}
-        >
-          <ModalContent>
-            <ModalHeader className="text-xl font-bold">启用节点间双向验证</ModalHeader>
-            <ModalBody className="text-sm">
-              <p>将切换「{upgrade?.name}」下的全部转发，保留端口、目标和暂停状态。切换时已有连接可能中断，请在维护窗口操作。</p>
-              <p>新连接需面板授权，授权缓存 30 秒。面板离线时新的连接可能失败。完成后不能通过编辑降级。</p>
-            </ModalBody>
-            <ModalFooter>
-              <Button variant="light" isDisabled={switching} onPress={() => setUpgrade(null)}>取消</Button>
-              <Button color="primary" isLoading={switching} onPress={secureTunnel}>确认切换</Button>
-            </ModalFooter>
           </ModalContent>
         </Modal>
 

@@ -40,8 +40,6 @@ export const checkNodeStatus = (nodeId?: number) => {
 export const createTunnel = (data: any) => Network.post("/tunnel/create", data);
 export const getTunnelList = () => Network.post("/tunnel/list");
 export const getTunnelById = (id: number) => Network.post("/tunnel/get", { id });
-export const upgradeRelay = (id: number, protocol: string) =>
-  Network.post("/tunnel/secure", { id, protocol });
 export const updateTunnel = (data: any) => Network.post("/tunnel/update", data);
 export const deleteTunnel = (id: number) => Network.post("/tunnel/delete", { id });
 export const diagnoseTunnel = (tunnelId: number, signal?: AbortSignal) => Network.post("/tunnel/diagnose", { tunnelId }, signal);
