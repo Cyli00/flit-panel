@@ -696,13 +696,18 @@ public class TunnelServiceImpl extends ServiceImpl<TunnelMapper, Tunnel> impleme
             }
         }
 
-        List<DiagnosisResult> results = new ArrayList<>();
+        List<Object> results = new ArrayList<>();
 
         // 3. 根据隧道类型执行不同的诊断策略
         if (tunnel.getType() == TUNNEL_TYPE_PORT_FORWARD) {
             // 端口转发：只给入口节点发送诊断指令，TCP ping谷歌443端口
             DiagnosisResult inResult = performTcpPingDiagnosisWithConnectionCheck(inNode, "www.google.com", 443, "入口->外网");
             results.add(inResult);
+        } else if (RelayPaths.managed(tunnel)) {
+            Forward active = forwardService.getOne(new QueryWrapper<Forward>().eq("tunnel_id", tunnelId)
+                    .eq("status", 1).orderByAsc("id").last("LIMIT 1"));
+            if (active == null) return R.err("请先启用一条转发以诊断实际监听端口");
+            results.addAll(paths.diagnose(tunnel, active.getId(), true));
         } else {
             // 隧道转发：入口TCP ping出口，出口TCP ping谷歌443端口
             int outNodePort = getOutNodeTcpPort(tunnel.getId());

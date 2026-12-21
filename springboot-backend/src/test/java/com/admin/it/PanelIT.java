@@ -1197,6 +1197,15 @@ class PanelIT {
             LiveAgent.assertPortClosed(19000);
             LiveAgent.tcpRoundTrip(19005,echo);
             LiveAgent.udpRoundTrip(19010,udp);
+            var diagnosis = post("/api/v1/tunnel/diagnose", token, Map.of("tunnelId",t));
+            assertEquals(0, diagnosis.getIntValue("code"), diagnosis.getString("msg"));
+            var checks = diagnosis.getJSONObject("data").getJSONArray("results");
+            assertEquals(3,checks.size());
+            int[] expected = {19020,19040,19050};
+            for (int i = 0; i < expected.length; i++) {
+                assertEquals(expected[i],checks.getJSONObject(i).getIntValue("targetPort"));
+                assertTrue(checks.getJSONObject(i).getBooleanValue("success"));
+            }
             assertEquals(0, post("/api/v1/forward/delete", token, action).getIntValue("code"));
             LiveAgent.assertPortClosed(19005);
             for (int i = 0; i < ids.length; i++) LiveAgent.assertPortClosed(19000 + i * 10);

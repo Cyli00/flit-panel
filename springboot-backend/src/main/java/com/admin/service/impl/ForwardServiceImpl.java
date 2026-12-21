@@ -581,7 +581,7 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
         }
 
 
-        List<DiagnosisResult> results = new ArrayList<>();
+        List<Object> results = new ArrayList<>();
         String[] remoteAddresses = forward.getRemoteAddr().split(",");
         // 6. 根据隧道类型执行不同的诊断策略
         if (tunnel.getType() == TUNNEL_TYPE_PORT_FORWARD) {
@@ -604,9 +604,12 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
                 return R.err("出口节点不存在");
             }
 
-            // 入口TCP ping出口（使用转发的出口端口）
-            DiagnosisResult inToOutResult = performTcpPingDiagnosis(inNode, outNode.getServerIp(), forward.getOutPort(), "入口->出口");
-            results.add(inToOutResult);
+            if (RelayPaths.managed(tunnel)) {
+                if (forward.getStatus() != 1) return R.err("暂停的链路没有活动监听端口");
+                results.addAll(paths.diagnose(tunnel, id, currentUser.getRoleId() == ADMIN_ROLE_ID));
+            } else {
+                results.add(performTcpPingDiagnosis(inNode, outNode.getServerIp(), forward.getOutPort(), "入口->出口"));
+            }
 
             // 出口TCP ping目标
             for (String remoteAddress : remoteAddresses) {
