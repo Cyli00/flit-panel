@@ -26,12 +26,14 @@ public class RelayDeploy {
     private final NodeMapper nodes;
     private final PaddingPolicies policies;
 
-    private Map<String,Object> transport(RelayPaths.Hop hop) {
+    private Map<String,Object> transport(Tunnel tunnel, RelayPaths.Hop hop) {
+        if (!RelayPaths.managed(tunnel)) return Map.of("type", tunnel.getProtocol());
         if (hop.paddingConfigId() == null) return Map.of("type", "flit-tls");
         return Map.of("type", hop.transport(), "metadata", Map.of("scheme", policies.current(hop.paddingConfigId()).text()));
     }
 
     private record DeleteServices(List<String> names) {}
+    private record Replacement(Object update, Object create) {}
 
     static final class UncertainCommit extends RuntimeException {
         UncertainCommit(String reason) { super(reason); }
@@ -41,12 +43,30 @@ public class RelayDeploy {
         void invoke(boolean rollback) {
             String type = rollback ? reverse : action;
             Object request = rollback ? previous : body;
-            GostDto reply = request instanceof DeleteServices delete ? GostUtil.deleteServices(node, delete.names())
-                    : WebSocketServer.send_msg(node, request, type);
+            GostDto reply;
+            if (request instanceof DeleteServices delete) {
+                reply = GostUtil.deleteServices(node, delete.names());
+            } else if (request instanceof Replacement change) {
+                reply = WebSocketServer.send_msg(node, change.update, type);
+                if (reply.getMsg().endsWith(" not found"))
+                    reply = WebSocketServer.send_msg(node, change.create, type.replace("Update", "Add"));
+            } else {
+                reply = WebSocketServer.send_msg(node, request, type);
+            }
             if (reply == null || !"OK".equals(reply.getMsg()) &&
                     !(type.equals("DeleteChains") && reply.getMsg() != null && reply.getMsg().endsWith(" not found")))
                 throw new RequestRejectedException("节点 " + node + " 执行 " + type + " 失败：" +
                         (reply == null ? "无响应" : reply.getMsg()));
+        }
+
+        private Replacement replacement() {
+            return new Replacement(action.equals("AddChains")
+                    ? Map.of("chain", ((Map<?,?>) previous).get("chain"), "data", body) : body, body);
+        }
+
+        Step updateFrom(Step before) {
+            String update = action.replace("Add", "Update");
+            return new Step(node, update, replacement(), update, before.replacement());
         }
 
         Step inverse() {
@@ -94,23 +114,28 @@ public class RelayDeploy {
         }
     }
 
-    private Map<String,Object> selector(String strategy) {
-        return Map.of("strategy", strategy, "maxFails", 1, "failTimeout", 15_000_000_000L);
-    }
-
-    private Map<String,Object> chain(String name, RelayPaths.Hop next, Map<Long,Integer> ports, Map<Long,Node> members) {
-        var targets = new ArrayList<Object>();
-        var dialer = transport(next);
+    private Map<String,Object> chain(Tunnel t, Forward f, String name, RelayPaths.Hop next,
+                                     Map<Long,Integer> ports, Map<Long,Node> members) {
+        boolean managed = RelayPaths.managed(t);
+        var targets = new ArrayList<JSONObject>();
+        var dialer = new JSONObject(transport(t, next));
+        if ("quic".equals(t.getProtocol())) dialer.put("metadata", Map.of("keepAlive", true, "ttl", "10s"));
         Map<String,Object> connector = next.paddingConfigId() == null ? Map.of("type","relay")
                 : Map.of("type","relay","metadata",Map.of("nodelay",true,"connectTimeout","10s"));
         for (long id : next.nodes()) {
-            String host = members.get(id).getServerIp();
+            String host = managed ? members.get(id).getServerIp() : t.getOutIp();
+            if (host == null || host.isBlank()) throw new RequestRejectedException("缺少下游地址");
             if (host.contains(":") && !host.startsWith("[")) host = "[" + host + "]";
-            targets.add(Map.of("name", "node-" + name, "addr", host + ":" + ports.get(id),
-                    "connector", connector, "dialer", dialer));
+            int port = managed ? ports.get(id) : f.getOutPort();
+            var node = JSONObject.of("name", "node-" + name, "addr", host + ":" + port,
+                    "connector", connector, "dialer", dialer);
+            if (!managed && t.getInterfaceName() != null && !t.getInterfaceName().isBlank())
+                node.put("interface", t.getInterfaceName());
+            targets.add(node);
         }
-        return Map.of("name", name + "_chains", "hops", List.of(Map.of("name", "hop-" + name,
-                "selector", selector(next.strategy()), "nodes", targets)));
+        var hop = JSONObject.of("name", "hop-" + name, "nodes", targets);
+        if (managed) hop.put("selector", Map.of("strategy", next.strategy(), "maxFails", 1, "failTimeout", 15_000_000_000L));
+        return Map.of("name", name + "_chains", "hops", List.of(hop));
     }
 
     private List<JSONObject> entry(Forward f, Tunnel t, String name, Integer limit, int port, int retries) {
@@ -125,8 +150,9 @@ public class RelayDeploy {
 
     public R changeLimit(List<Forward> forwards, Tunnel t, UserTunnel grant, Integer limit, Supplier<R> commit) {
         var steps = new ArrayList<Step>();
-        var entries = paths.entries(t);
-        int retries = RelayPaths.managed(t) ? paths.load(t.getId()).get(1).nodes().size() - 1 : 0;
+        var hops = paths.route(t);
+        var entries = hops.getFirst().nodes();
+        int retries = hops.size() > 1 ? hops.get(1).nodes().size() - 1 : 0;
         for (var f : forwards) {
             if (f.getStatus() == 0) continue;
             String name = f.getId() + "_" + f.getUserId() + "_" + grant.getId();
@@ -142,11 +168,14 @@ public class RelayDeploy {
     }
 
     private List<Step> plan(Forward f, Tunnel t, String name, Integer limit, Map<Long,Integer> ports) {
-        var hops = paths.load(t.getId());
+        var hops = paths.route(t);
+        boolean managed = RelayPaths.managed(t);
+        if (!managed && hops.size() > 1 && f.getOutPort() == null)
+            throw new RequestRejectedException("缺少出口端口映射");
         Map<Long,Node> members = new HashMap<>();
         for (var hop : hops) for (long id : hop.nodes()) {
             Node node = nodes.selectById(id);
-            if (node == null || !ports.containsKey(id))
+            if (node == null || (managed && !ports.containsKey(id)))
                 throw new RequestRejectedException("缺少节点或端口映射");
             members.put(id, node);
         }
@@ -156,17 +185,17 @@ public class RelayDeploy {
             int retries = exit ? 0 : hops.get(i + 1).nodes().size() - 1;
             for (long id : hops.get(i).nodes()) {
                 if (!exit) {
-                    result.add(new Step(id, "AddChains", chain(name, hops.get(i + 1), ports, members),
+                    result.add(new Step(id, "AddChains", chain(t, f, name, hops.get(i + 1), ports, members),
                             "DeleteChains", Map.of("chain", name + "_chains")));
                 }
                 List<JSONObject> services = new ArrayList<>();
                 if (i == 0) {
-                    services.addAll(entry(f, t, name, limit, ports.get(id), retries));
+                    services.addAll(entry(f, t, name, limit, managed ? ports.get(id) : f.getInPort(), retries));
                 } else {
                     JSONObject service = new JSONObject();
                     service.put("name", name + "_tls");
-                    service.put("addr", ":" + ports.get(id));
-                    service.put("listener", transport(hops.get(i)));
+                    service.put("addr", ":" + (managed ? ports.get(id) : f.getOutPort()));
+                    service.put("listener", transport(t, hops.get(i)));
                     var handler = new JSONObject();
                     handler.put("type", "relay");
                     if (hops.get(i).paddingConfigId() != null)
@@ -189,25 +218,44 @@ public class RelayDeploy {
         return result;
     }
 
+    private Map<Long,Integer> ports(Forward f, Tunnel t) {
+        return RelayPaths.managed(t) ? paths.ports(f.getId()) : Map.of();
+    }
+
     public R create(Forward f, Tunnel t, String name, Integer limiter) {
-        var hops = paths.load(t.getId());
-        paths.validate(hops, t);
-        return execute(plan(f, t, name, limiter, paths.ports(f.getId())), R::ok);
+        if (RelayPaths.managed(t)) paths.validate(paths.route(t), t);
+        return execute(plan(f, t, name, limiter, ports(f,t)), R::ok);
     }
 
     public R edit(Forward before, Forward after, Tunnel t, String name, Integer limiter, Supplier<R> commit) {
-        if (before.getStatus() != 1) return R.err("请先恢复链路，再编辑转发");
-        var ports = paths.ports(before.getId());
+        boolean managed = RelayPaths.managed(t);
+        if (managed && before.getStatus() != 1) return R.err("请先恢复链路，再编辑转发");
+        var ports = ports(before,t);
         var old = plan(before, t, name, limiter, ports);
-        ports.put(t.getInNodeId(), after.getInPort());
+        if (managed) ports.put(t.getInNodeId(), after.getInPort());
         var updated = plan(after, t, name, limiter, ports);
         List<Step> changes = new ArrayList<>();
         for (int i = 0; i < old.size(); i++) {
             var step = updated.get(i);
-            if (step.action.equals("AddService") && !step.body.equals(old.get(i).body))
-                changes.add(new Step(step.node, "UpdateService", step.body, "UpdateService", old.get(i).body));
+            if (!managed || !step.body.equals(old.get(i).body))
+                changes.add(step.updateFrom(old.get(i)));
         }
-        return execute(changes, commit);
+        R result = execute(changes, commit);
+        if (result.getCode() != 0 && before.getStatus() == 0 && !pauseAll(t, name))
+            return R.err("编辑失败，部分节点未确认暂停");
+        return result;
+    }
+
+    public R move(Forward before, Tunnel from, String oldName, Integer oldLimit,
+                  Forward after, Tunnel to, String name, Integer limit, Supplier<R> commit) {
+        if (RelayPaths.managed(from) || RelayPaths.managed(to)) return R.err("跨链路迁移请先创建新转发");
+        var steps = new ArrayList<Step>();
+        for (var step : plan(before, from, oldName, oldLimit, Map.of()).reversed()) steps.add(step.inverse());
+        steps.addAll(plan(after, to, name, limit, Map.of()));
+        R result = execute(steps, commit);
+        if (result.getCode() != 0 && before.getStatus() == 0 && !pauseAll(from, oldName))
+            return R.err("迁移失败，部分节点未确认暂停");
+        return result;
     }
 
     public R remove(Forward f, Tunnel t, String name, Integer limiter, Supplier<R> commit) {
@@ -218,7 +266,7 @@ public class RelayDeploy {
         List<Step> steps = new ArrayList<>();
         for (var item : forwards.entrySet()) {
             Forward f = item.getValue();
-            for (var step : plan(f, t, item.getKey(), limiter, paths.ports(f.getId())).reversed())
+            for (var step : plan(f, t, item.getKey(), limiter, ports(f,t)).reversed())
                 steps.add(step.inverse());
         }
         R result = execute(steps, commit);
@@ -233,15 +281,16 @@ public class RelayDeploy {
 
     public R status(Forward f, Tunnel t, String name, boolean resume, UserTunnel grant, Supplier<R> commit) {
         var steps = new ArrayList<Step>();
-        var hops = paths.load(t.getId());
-        var ports = resume && grant != null ? paths.ports(f.getId()) : null;
+        var hops = paths.route(t);
+        var ports = resume && grant != null ? ports(f,t) : null;
         for (var hop : hops) {
             boolean first = hop == hops.getFirst();
             var services = first ? List.of(name + "_tcp", name + "_udp") : List.of(name + "_tls");
             var request = Map.of("services", services);
             for (long node : hop.nodes()) {
                 if (first && ports != null) {
-                    var config = entry(f,t,name,grant.getSpeedId(),ports.get(node),hops.get(1).nodes().size() - 1);
+                    var config = entry(f,t,name,grant.getSpeedId(),RelayPaths.managed(t) ? ports.get(node) : f.getInPort(),
+                            hops.size() > 1 ? hops.get(1).nodes().size() - 1 : 0);
                     steps.add(new Step(node, "UpdateService", config, "PauseService", request));
                 } else {
                     var pause = new Step(node, "PauseService", request, "ResumeService", request);
@@ -254,8 +303,9 @@ public class RelayDeploy {
 
     public boolean pauseAll(Tunnel t, String name) {
         boolean ok = true;
-        for (var hop : paths.load(t.getId())) for (long id : hop.nodes())
-            ok &= hop.nodes().contains(t.getInNodeId()) ? GostUtil.pauseEntryConfirmed(id, name)
+        var hops = paths.route(t);
+        for (var hop : hops) for (long id : hop.nodes())
+            ok &= hop == hops.getFirst() ? GostUtil.pauseEntryConfirmed(id, name)
                     : GostUtil.pauseConfirmed(GostUtil.PauseRemoteService(id, name), name + "_tls");
         return ok;
     }

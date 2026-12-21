@@ -1,8 +1,6 @@
 package com.admin.service;
 
-import com.admin.common.dto.GostDto;
 import com.admin.common.utils.ForwardLocks;
-import com.admin.common.utils.GostUtil;
 import com.admin.entity.Forward;
 import com.admin.entity.Tunnel;
 import com.admin.entity.User;
@@ -93,18 +91,11 @@ public class QuotaEnforcer {
                 return;
             }
             String name = forwardId + "_" + forward.getUserId() + "_" + grant.getId();
-            boolean entry = RelayPaths.managed(tunnel) ? deploy.pauseAll(tunnel, name)
-                    : GostUtil.pauseEntryConfirmed(tunnel.getInNodeId(), name);
-            boolean exit = true;
-            if (Objects.equals(tunnel.getType(), 2) && !RelayPaths.managed(tunnel)) {
-                GostDto reply = GostUtil.PauseRemoteService(tunnel.getOutNodeId(), name);
-                exit = GostUtil.pauseConfirmed(reply, name + "_tls");
-            }
-            if (entry && exit) {
+            if (deploy.pauseAll(tunnel, name)) {
                 forwards.update(null, new UpdateWrapper<Forward>().eq("id", forwardId)
                         .eq("tunnel_id", forward.getTunnelId()).set("status", 0));
             } else {
-                log.warn("转发 {} 暂停未确认，入口 {}，出口 {}", forwardId, entry, exit);
+                log.warn("转发 {} 暂停未确认", forwardId);
             }
         }
     }

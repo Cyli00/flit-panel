@@ -135,23 +135,17 @@ public class UserTunnelServiceImpl extends ServiceImpl<UserTunnelMapper, UserTun
             paths.checkCleanupNodes(grant.getUserId(), grant.getTunnelId());
             var forwards = forwards(grant);
             Tunnel tunnel = tunnelService.getById(grant.getTunnelId());
-            if (RelayPaths.managed(tunnel)) {
-                var names = new LinkedHashMap<String,Forward>();
-                for (var f : forwards) names.put(f.getId() + "_" + f.getUserId() + "_" + id, f);
-                return deploy.remove(names, tunnel, grant.getSpeedId(), () -> transactions.execute(tx -> {
-                    if ((!forwards.isEmpty() && !forwardService.removeByIds(forwards.stream().map(Forward::getId).toList()))
-                            || !removeById(id)) {
-                        tx.setRollbackOnly();
-                        return R.err("删除权限失败");
-                    }
-                    return R.ok(SUCCESS_REMOVE_MSG);
-                }));
-            }
-            for (var f : forwards) {
-                R result = forwardService.deleteForward(f.getId());
-                if (result.getCode() != 0) return result;
-            }
-            return removeById(id) ? R.ok(SUCCESS_REMOVE_MSG) : R.err(ERROR_PERMISSION_NOT_FOUND);
+            if (tunnel == null && !forwards.isEmpty()) return R.err("隧道不存在");
+            var names = new LinkedHashMap<String,Forward>();
+            for (var f : forwards) names.put(f.getId() + "_" + f.getUserId() + "_" + id, f);
+            return deploy.remove(names, tunnel, grant.getSpeedId(), () -> transactions.execute(tx -> {
+                if ((!forwards.isEmpty() && !forwardService.removeByIds(forwards.stream().map(Forward::getId).toList()))
+                        || !removeById(id)) {
+                    tx.setRollbackOnly();
+                    return R.err("删除权限失败");
+                }
+                return R.ok(SUCCESS_REMOVE_MSG);
+            }));
         });
     }
 

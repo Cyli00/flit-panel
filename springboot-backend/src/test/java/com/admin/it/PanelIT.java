@@ -1013,6 +1013,31 @@ class PanelIT {
                     "name", "verified", "tunnelId", t, "inPort", 18001, "remoteAddr", "127.0.0.1:" + echo.getLocalPort()));
             LiveAgent.tcpRoundTrip(18001, echo);
             LiveAgent.udpRoundTrip(18001, udp);
+            if (entryFirst) {
+                var update = editBody(forwardId, t, "edited", 18000);
+                update.put("remoteAddr", "127.0.0.1:" + echo.getLocalPort());
+                postOk("/api/v1/forward/update", adminToken(), update);
+                LiveAgent.tcpRoundTrip(18000, echo);
+                long direct = tunnel("direct");
+                jdbc.update("UPDATE tunnel SET in_node_id=? WHERE id=?", in, direct);
+                update.put("tunnelId", direct);
+                update.put("inPort", 18002);
+                try (var occupied = new java.net.ServerSocket(18002)) {
+                    assertNotEquals(0, post("/api/v1/forward/update", adminToken(), update).getIntValue("code"));
+                    assertEquals(t, jdbc.queryForObject("SELECT tunnel_id FROM forward WHERE id=?", Long.class, forwardId));
+                    LiveAgent.tcpRoundTrip(18000, echo);
+                    LiveAgent.udpRoundTrip(18000, udp);
+                }
+                postOk("/api/v1/forward/update", adminToken(), update);
+                LiveAgent.assertPortClosed(18000);
+                LiveAgent.assertPortClosed(exitPort);
+                LiveAgent.tcpRoundTrip(18002, echo);
+                update.put("tunnelId", t);
+                update.put("inPort", 18000);
+                postOk("/api/v1/forward/update", adminToken(), update);
+                LiveAgent.assertPortClosed(18002);
+                LiveAgent.tcpRoundTrip(18000, echo);
+            }
             first.renew();
             postOk("/api/v1/node/revoke", adminToken(), Map.of("id", firstId));
             first.check(false);
