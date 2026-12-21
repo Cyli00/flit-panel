@@ -1376,8 +1376,14 @@ class PanelIT {
             awaitInbound(target, socks, true);
             agent.close();
             offline(id);
+            var unchanged = post("/api/v1/node/update", token, form);
+            assertEquals(0, unchanged.getIntValue("code"));
+            assertFalse(unchanged.getString("data").contains("等待"));
+            form.put("updatedTime", inboundNode(token, "inbound").getLong("updatedTime"));
             form.put("tls", 1);
-            assertEquals(0, post("/api/v1/node/update", token, form).getIntValue("code"));
+            var pending = post("/api/v1/node/update", token, form);
+            assertEquals(0, pending.getIntValue("code"));
+            assertTrue(pending.getString("data").contains("等待"));
             form.put("socks", 1);
             form.put("http", 0);
             assertNotEquals(0, post("/api/v1/node/update", token, form).getIntValue("code"));

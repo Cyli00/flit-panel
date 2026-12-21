@@ -155,7 +155,10 @@ public class NodeServiceImpl extends ServiceImpl<NodeMapper, Node> implements No
             return true;
         });
         if (!Boolean.TRUE.equals(saved)) return R.err("节点已变更，请刷新后重试");
-        if (!connections.syncInbound(node.getId()))
+        boolean inboundChanged = (updateNode.getHttp() != null && !Objects.equals(node.getHttp(), updateNode.getHttp()))
+                || (updateNode.getTls() != null && !Objects.equals(node.getTls(), updateNode.getTls()))
+                || (updateNode.getSocks() != null && !Objects.equals(node.getSocks(), updateNode.getSocks()));
+        if (inboundChanged && node.requiresRevocation() && !connections.syncInbound(node.getId()))
             return R.ok("配置已保存，等待节点确认入站策略");
         return R.ok(SUCCESS_UPDATE_MSG);
     }

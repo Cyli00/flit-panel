@@ -97,7 +97,9 @@ public class WebSocketServer extends TextWebSocketHandler implements SubProtocol
         }
 
         WebSocketSession previous;
+        boolean enrolled;
         synchronized (enrollment) {
+            enrolled = !agent.legacy() && !enrollment.active(agent);
             if (!enrollment.activate(agent)) {
                 close(session);
                 return;
@@ -123,7 +125,8 @@ public class WebSocketServer extends TextWebSocketHandler implements SubProtocol
         enqueueInbound(agent.nodeId(), session);
         if (supportsPadding(agent.nodeId())) padding.reconnect(agent.nodeId());
         broadcast(agent.nodeId(), "status", 1);
-        broadcast(agent.nodeId(), "management", agent.legacy() ? "legacy" : "mtls");
+        broadcast(agent.nodeId(), "management", agent.legacy() ? "legacy" : "mtls",
+                Map.of("version", attributes.get("nodeVersion"), "enrolled", enrolled));
     }
 
     @PreDestroy
@@ -353,7 +356,15 @@ public class WebSocketServer extends TextWebSocketHandler implements SubProtocol
     }
 
     private void broadcast(long id, String type, Object data) {
-        String message = JSON.toJSONString(Map.of("id", Long.toString(id), "type", type, "data", data));
+        broadcast(id, type, data, Map.of());
+    }
+
+    private void broadcast(long id, String type, Object data, Map<String,Object> details) {
+        var event = new JSONObject(details);
+        event.put("id", Long.toString(id));
+        event.put("type", type);
+        event.put("data", data);
+        String message = event.toJSONString();
         for (WebSocketSession session : monitors) {
             if (authorized(session, false)) {
                 try {

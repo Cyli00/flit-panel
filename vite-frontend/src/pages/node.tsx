@@ -156,6 +156,7 @@ export default function NodePage() {
     command: string;
     fingerprint: string;
     local: boolean;
+    enrolled?: boolean;
   } | null>(null);
 
   const websocketRef = useRef<WebSocket | null>(null);
@@ -163,12 +164,16 @@ export default function NodePage() {
   const reconnectTimerRef = useRef<NodeJS.Timeout | null>(null);
   const reconnectAttemptsRef = useRef(0);
   const maxReconnectAttempts = 5;
+  const [monitor, setMonitor] = useState<"connected" | "retrying" | "disconnected">("connected");
+  const listRequest = useRef(0);
+  const updates = useRef<Map<string, any> | null>(null);
 
   useEffect(() => {
     loadNodes();
     initWebSocket();
     
     return () => {
+      listRequest.current++;
       closeWebSocket();
     };
   }, []);
@@ -199,10 +204,13 @@ export default function NodePage() {
   }, [nextReset]);
 
   // 加载节点列表
-  const loadNodes = async () => {
-    setLoading(true);
+  const loadNodes = async (silent = false) => {
+    const request = ++listRequest.current;
+    updates.current = new Map();
+    if (!silent) setLoading(true);
     try {
       const res = await getNodeList();
+      if (request !== listRequest.current) return;
       if (res.code === 0) {
         setNodeList(res.data.map((node: any) => ({
           ...node,
@@ -210,13 +218,22 @@ export default function NodePage() {
           systemInfo: null,
           copyLoading: false
         })));
+        setInstallation(prev => {
+          if (!prev) return null;
+          const current = res.data.find((node: Node) => node.id === prev.id);
+          return current && current.management !== "revoked" ? prev : null;
+        });
+        for (const event of updates.current.values()) handleWebSocketMessage(event);
       } else {
         toast.error(res.msg || '加载节点列表失败');
       }
     } catch (error) {
       toast.error('网络错误，请重试');
     } finally {
-      setLoading(false);
+      if (request === listRequest.current) {
+        updates.current = null;
+        setLoading(false);
+      }
     }
   };
 
@@ -243,17 +260,25 @@ export default function NodePage() {
       if (generation !== socketGeneration.current || address !== panelBase()) return;
       if (ticket.code !== 0 || !ticket.data) {
         if (ticket.code !== 401 && ticket.code !== 403) attemptReconnect();
+        else setMonitor("disconnected");
         return;
       }
       websocketRef.current = new WebSocket(wsUrl, ['flit.monitor.v1', ticket.data]);
       
       websocketRef.current.onopen = () => {
+        setMonitor("connected");
         reconnectAttemptsRef.current = 0;
+        void loadNodes(true);
       };
       
       websocketRef.current.onmessage = (event) => {
         try {
           const data = JSON.parse(event.data);
+          if (updates.current) {
+            const key = data.id + ":" + data.type;
+            updates.current.delete(key);
+            updates.current.set(key, data);
+          }
           handleWebSocketMessage(data);
         } catch (error) {
           // 解析失败时不输出错误信息
@@ -267,6 +292,7 @@ export default function NodePage() {
       websocketRef.current.onclose = (event) => {
         websocketRef.current = null;
         if (event.code !== 1008) attemptReconnect();
+        else setMonitor("disconnected");
       };
     } catch (error) {
       if (generation === socketGeneration.current) attemptReconnect();
@@ -278,7 +304,11 @@ export default function NodePage() {
     const { id, type, data: messageData } = data;
     
     if (type === 'deleted' || type === 'management') {
-      setInstallation(prev => prev?.id == id ? null : prev);
+      setInstallation(prev => {
+        if (!prev || prev.id != id) return prev;
+        if (type === "deleted" || messageData === "revoked") return null;
+        return data.enrolled ? { ...prev, enrolled: true, command: "" } : prev;
+      });
       setAction(prev => prev?.node.id == id ? null : prev);
       if (type === 'deleted') {
         setNodeList(prev => prev.filter(node => node.id != id));
@@ -289,13 +319,14 @@ export default function NodePage() {
         if (messageData === 'revoked') {
           return { ...node, management: 'revoked', status: 0, connectionStatus: 'offline', systemInfo: null };
         }
-        return { ...node, management: messageData };
+        return { ...node, management: messageData, version: data.version ?? node.version };
       }));
     } else if (type === 'status') {
       setNodeList(prev => prev.map(node => {
         if (node.id == id) {
           return {
             ...node,
+            status: messageData,
             connectionStatus: messageData === 1 ? 'online' : 'offline',
             systemInfo: null
           };
@@ -345,6 +376,7 @@ export default function NodePage() {
             
             return {
               ...node,
+              status: 1,
               connectionStatus: 'online',
               monthlyTraffic: systemInfo.monthlyTraffic ?? node.monthlyTraffic,
               systemInfo: {
@@ -370,12 +402,13 @@ export default function NodePage() {
   // 尝试重新连接
   const attemptReconnect = () => {
     if (reconnectAttemptsRef.current < maxReconnectAttempts) {
+      setMonitor("retrying");
       reconnectAttemptsRef.current++;
       
       reconnectTimerRef.current = setTimeout(() => {
         initWebSocket();
       }, 3000 * reconnectAttemptsRef.current);
-    }
+    } else setMonitor("disconnected");
   };
 
   // 关闭WebSocket连接
@@ -614,7 +647,6 @@ export default function NodePage() {
     try {
       await navigator.clipboard.writeText(installation.command);
       toast.success('安装命令已复制到剪贴板');
-      closeInstall();
     } catch (error) {
       toast.error('复制失败，请手动选择文本复制');
     }
@@ -691,6 +723,17 @@ export default function NodePage() {
      
         </div>
 
+        {monitor !== "connected" && (
+          <Alert className="mb-4" color="warning" variant="flat"
+            title={monitor === "retrying" ? "实时监控已断开，正在重连" : "实时监控已断开，当前显示上次状态"}
+            endContent={monitor === "disconnected" && (
+              <Button size="sm" variant="flat" onPress={() => {
+                reconnectAttemptsRef.current = 0;
+                setMonitor("retrying");
+                void initWebSocket();
+              }}>重新连接</Button>
+            )} />
+        )}
         {/* 节点列表 */}
         {loading ? (
           <div className="flex items-center justify-center h-64">
@@ -1109,6 +1152,7 @@ export default function NodePage() {
               <p className="break-all text-sm font-normal text-default-500">{installation?.name}</p>
             </ModalHeader>
             <ModalBody className="gap-4">
+              {installation?.enrolled ? <Alert color="success" title="节点已安全接入" /> : <>
               <div className="flex items-center justify-between gap-3">
                 <h3 className="text-sm font-semibold">节点安装命令</h3>
                 <Chip size="sm" color="warning" variant="flat">10 分钟内有效</Chip>
@@ -1128,6 +1172,7 @@ export default function NodePage() {
               ) : (
                 <p className="text-sm text-default-600">自动下载并校验脚本和 Agent。缺少校时服务时会尝试安装 Chrony。重新接入会保留隧道和端口，现有连接可能中断。</p>
               )}
+              </>}
               <Divider />
               <div className="space-y-2">
                 <h3 className="text-sm font-semibold">CA 指纹（SHA-256）</h3>
@@ -1142,7 +1187,7 @@ export default function NodePage() {
               >
                 关闭
               </Button>
-              <Button color="primary" onPress={handleManualCopy}>复制安装命令</Button>
+              {!installation?.enrolled && <Button color="primary" onPress={handleManualCopy}>复制安装命令</Button>}
             </ModalFooter>
           </ModalContent>
         </Modal>
