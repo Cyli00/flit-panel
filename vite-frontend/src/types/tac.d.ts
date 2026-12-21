@@ -45,6 +45,14 @@ interface CaptchaStyle {
 declare class TAC {
   constructor(config: CaptchaConfig, style?: CaptchaStyle);
   
+  readonly config: {
+    addRequestChain(chain: {
+      preRequest(stage: string, request: {
+        data: { data?: { startTime: Date | number; stopTime: Date | number } };
+      }): boolean;
+    }): void;
+  };
+
   init(): TAC;
   reloadCaptcha(): void;
   destroyWindow(): void;

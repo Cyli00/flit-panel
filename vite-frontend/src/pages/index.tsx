@@ -18,7 +18,6 @@ import bgImage from "@/images/bg.jpg";
 interface LoginForm {
   username: string;
   password: string;
-  captchaId: string;
 }
 
 
@@ -45,13 +44,12 @@ export default function IndexPage() {
   const [form, setForm] = useState<LoginForm>({
     username: "",
     password: "",
-    captchaId: "",
   });
   const [loading, setLoading] = useState(false);
   const [errors, setErrors] = useState<Partial<LoginForm>>({});
   const [showCaptcha, setShowCaptcha] = useState(false);
   const navigate = useNavigate();
-  const tacInstanceRef = useRef<any>(null);
+  const tacInstanceRef = useRef<InstanceType<typeof window.TAC> | null>(null);
   const captchaContainerRef = useRef<HTMLDivElement>(null);
   const [isWebView, setIsWebView] = useState(false);
   // 清理验证码实例
@@ -121,14 +119,10 @@ export default function IndexPage() {
         validCaptchaUrl: `${baseURL}captcha/verify`, 
         bindEl: "#captcha-container",
         validSuccess: (res: any, _: any, tac: any) => {
-          
-
           if (baseURL !== panelBase()) { tac.destroyWindow(); setShowCaptcha(false); setLoading(false); return; }
-          form.captchaId = res.data.validToken
-
           setShowCaptcha(false);
           tac.destroyWindow();
-          performLogin();
+          void performLogin(res.data.validToken);
         },
         validFail: (_: any, _captcha: any, tac: any) => {
           tac.reloadCaptcha();
@@ -158,8 +152,19 @@ export default function IndexPage() {
         moveTrackMaskBorderColor: trackColor
       };
 
-      tacInstanceRef.current = new window.TAC(config, style);
-      tacInstanceRef.current.init();
+      const tac = new window.TAC(config, style);
+      tac.config.addRequestChain({
+        preRequest(stage, request) {
+          const track = request.data.data;
+          if (stage === "validCaptcha" && track) {
+            if (track.startTime instanceof Date) track.startTime = track.startTime.getTime();
+            if (track.stopTime instanceof Date) track.stopTime = track.stopTime.getTime();
+          }
+          return true;
+        },
+      });
+      tacInstanceRef.current = tac;
+      tac.init();
 
     } catch (error) {
       console.error('初始化验证码失败:', error);
@@ -170,14 +175,14 @@ export default function IndexPage() {
   };
 
   // 执行登录请求
-  const performLogin = async () => {
+  const performLogin = async (captchaId = "") => {
 
 
     try {
       const loginData: LoginData = {
         username: form.username.trim(),
         password: form.password,
-        captchaId: form.captchaId,
+        captchaId,
       };
 
       const base = panelBase();
