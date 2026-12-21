@@ -269,6 +269,8 @@ public class NodeServiceImpl extends ServiceImpl<NodeMapper, Node> implements No
         var inUse = paths.referencedNodes();
         for (Node node : nodeList) {
             node.setManagement(node.managementState());
+            node.setPtls(WebSocketServer.supportsPadding(node.getId()));
+            node.setPtlsPool(WebSocketServer.supportsPadding(node.getId(), true));
             node.setInUse(inUse.contains(node.getId()));
             node.setSecret(null);
         }

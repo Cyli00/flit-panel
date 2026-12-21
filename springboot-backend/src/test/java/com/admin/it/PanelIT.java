@@ -1067,6 +1067,9 @@ class PanelIT {
                 online(ids[i], agent, "1.3.0");
             }
             String token = adminToken();
+            var capabilities = inboundNode(token, "hop0");
+            assertTrue(capabilities.getBooleanValue("ptls"));
+            assertTrue(capabilities.getBooleanValue("ptlsPool"));
             JSONObject policy = null;
             if (padded) {
                 var saved = post("/api/v1/padding/save", token, Map.of("name","test","mode","pool","poolSize",3,"minutes",0));

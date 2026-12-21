@@ -50,6 +50,8 @@ interface Tunnel {
 
 interface Node {
   management?: string;
+  ptls?: boolean;
+  ptlsPool?: boolean;
   id: number;
   name: string;
   status: number; // 1: 在线, 0: 离线
@@ -123,8 +125,39 @@ export default function TunnelPage() {
     status: 1
   });
   
+  const nodeLabel = (node: Node) => {
+    const auth = node.management === "mtls" ? "mTLS" : node.management === "legacy" ? "旧协议" :
+      node.management === "revoked" ? "已吊销" : "待接入";
+    const transport = node.ptlsPool ? " · PTLS 复用" : node.ptls ? " · PTLS" : "";
+    return `${node.name} · ${node.status === 1 ? "在线" : "离线"} · ${auth}${transport}`;
+  };
   const ready = (id?: number | null) =>
     nodes.some((node) => node.id === id && node.status === 1 && node.management === "mtls");
+
+  const needsSecure = !isEdit && form.type === 2 && form.protocol === "flit-tls";
+  const primaryOptions = (other?: number | null) => nodes.map(node => (
+    <SelectItem key={String(node.id)} textValue={nodeLabel(node)}>
+      {nodeLabel(node)}{other === node.id ? " · 已选用" : ""}
+    </SelectItem>
+  ));
+  const primaryDisabled = (other?: number | null) => nodes
+    .filter(node => node.id === other || (needsSecure && !ready(node.id))).map(node => String(node.id));
+
+  const linkIssue = (index: number, reuse: boolean) => {
+    if (!form.hops || !index) return "";
+    for (const i of [index - 1, index]) {
+      const primary = i === 0 ? form.inNodeId : i === form.hops.length - 1 ? form.outNodeId : null;
+      const group = form.hops[i].nodes;
+      const members = primary ? [primary, ...group] : group;
+      if (!members.length) return "请先选择相邻两组节点";
+      for (const id of members) {
+        const node = nodes.find(n => n.id === id);
+        if (!node?.ptls || (reuse && !node.ptlsPool))
+          return `${node?.name ?? "节点"} 未声明支持 ${reuse ? "PTLS 连接复用" : "PTLS"}`;
+      }
+    }
+    return "";
+  };
 
   const secureTunnel = async () => {
     if (!upgrade?.protocol || switching) return;
@@ -324,6 +357,10 @@ export default function TunnelPage() {
     try {
       const data = { ...form };
       if (data.hops && !isEdit) {
+        for (const [i, hop] of data.hops.entries()) {
+          const error = hop.paddingConfigId && linkIssue(i, !!hop.reuse);
+          if (error) { toast.error(error); return; }
+        }
         const last = data.hops.length - 1;
         data.hops = data.hops.map((hop, i) => {
           const primary = i === 0 ? data.inNodeId : i === last ? data.outNodeId : null;
@@ -798,24 +835,9 @@ export default function TunnelPage() {
                       errorMessage={errors.inNodeId}
                       variant="bordered"
                       isDisabled={isEdit}
+                      disabledKeys={primaryDisabled(form.outNodeId)}
                     >
-                      {nodes.map((node) => (
-                        <SelectItem 
-                          key={node.id}
-                          textValue={`${node.name} (${node.status === 1 ? '在线' : '离线'})`}
-                        >
-                          <div className="flex items-center justify-between">
-                            <span>{node.name}</span>
-                            <Chip 
-                              color={node.status === 1 ? 'success' : 'danger'} 
-                              variant="flat" 
-                              size="sm"
-                            >
-                              {node.status === 1 ? '在线' : '离线'}
-                            </Chip>
-                          </div>
-                        </SelectItem>
-                      ))}
+                      {primaryOptions(form.outNodeId)}
                     </Select>
 
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -918,31 +940,9 @@ export default function TunnelPage() {
                           errorMessage={errors.outNodeId}
                           variant="bordered"
                           isDisabled={isEdit}
-                        >
-                          {nodes.map((node) => (
-                            <SelectItem 
-                              key={node.id}
-                              textValue={`${node.name} (${node.status === 1 ? '在线' : '离线'})`}
-                            >
-                              <div className="flex items-center justify-between">
-                                <span>{node.name}</span>
-                                <div className="flex items-center gap-2">
-                                  <Chip 
-                                    color={node.status === 1 ? 'success' : 'danger'} 
-                                    variant="flat" 
-                                    size="sm"
-                                  >
-                                    {node.status === 1 ? '在线' : '离线'}
-                                  </Chip>
-                                  {form.inNodeId === node.id && (
-                                    <Chip color="warning" variant="flat" size="sm">
-                                      已选为入口
-                                    </Chip>
-                                  )}
-                                </div>
-                              </div>
-                            </SelectItem>
-                          ))}
+                      disabledKeys={primaryDisabled(form.inNodeId)}
+                    >
+                      {primaryOptions(form.inNodeId)}
                         </Select>
                         {(form.hops || (!isEdit && form.protocol === "flit-tls")) && (
                           <>
@@ -966,6 +966,10 @@ export default function TunnelPage() {
                             ...prev, hops: prev.hops?.map((h, i) => i === index ? { ...h, ...patch } : h)
                           }));
                           const primary = index === 0 ? form.inNodeId : last ? form.outNodeId : null;
+                          const blocked = (node: Node) => [form.inNodeId, form.outNodeId].includes(node.id) ||
+                            groups.some((group, i) => i !== index && group.nodes.includes(node.id));
+                          const ptlsIssue = linkIssue(index, false);
+                          const reuseIssue = linkIssue(index, true);
                           const policy = policies.find(item => item.id === hop.paddingConfigId);
                           return (
                             <div className="space-y-3" key={index}>
@@ -994,14 +998,15 @@ export default function TunnelPage() {
                                     <Select variant="bordered" selectionMode="multiple" label={middle ? "中转节点" : "附加" + title + "节点"}
                                       placeholder={middle ? "选择已安全接入的在线节点" : "可选"}
                                       selectedKeys={hop.nodes.map(String)}
-                                      disabledKeys={nodes.filter(n => !ready(n.id) || [form.inNodeId, form.outNodeId].includes(n.id)
-                                        || groups.some((g, i) => i !== index && g.nodes.includes(n.id))).map(n => String(n.id))}
+                                      disabledKeys={nodes.filter(n => !hop.nodes.includes(n.id) && (!ready(n.id) || blocked(n))).map(n => String(n.id))}
                                       onSelectionChange={keys => { if (keys !== "all") change({ nodes: Array.from(keys, Number) }); }}>
-                                      {nodes.map(n => <SelectItem key={String(n.id)}>{n.name}</SelectItem>)}
+                                      {nodes.map(n => <SelectItem key={String(n.id)} textValue={n.name}>{nodeLabel(n)}{blocked(n) ? " · 已选用" : ""}</SelectItem>)}
                                     </Select>
                                     {index > 0 && (
                                       <div className="grid gap-3 sm:grid-cols-2">
                                         <Select variant="bordered" label="接入协议" disallowEmptySelection
+                                          disabledKeys={ptlsIssue ? policies.map(p => String(p.id)) : []}
+                                          description={ptlsIssue || (hop.paddingConfigId && reuseIssue) || undefined}
                                           selectedKeys={[String(hop.paddingConfigId || 0)]}
                                           items={[{ id: 0, name: "mTLS" }, ...policies.map(p => ({ id: p.id, name: "PTLS · " + p.name }))]}
                                           onSelectionChange={keys => {
@@ -1015,7 +1020,7 @@ export default function TunnelPage() {
                                           {Object.entries(strategies).map(([key, name]) => <SelectItem key={key}>{name}</SelectItem>)}
                                         </Select>
                                         {!!hop.paddingConfigId && (
-                                          <Switch className="sm:col-span-2" size="sm" isSelected={!!hop.reuse}
+                                          <Switch className="sm:col-span-2" size="sm" isSelected={!!hop.reuse} isDisabled={!!reuseIssue && !hop.reuse}
                                             onValueChange={reuse => change({ reuse })}>
                                             复用空闲 TLS 连接
                                           </Switch>
@@ -1095,7 +1100,7 @@ export default function TunnelPage() {
                   <h2 className="text-xl font-bold">确认删除</h2>
                 </ModalHeader>
                 <ModalBody>
-                  <p>确定要删除隧道 <strong>"{tunnelToDelete?.name}"</strong> 吗？</p>
+                  <p>确定要删除隧道 <strong>“{tunnelToDelete?.name}”</strong> 吗？</p>
                   <p className="text-small text-default-500">此操作不可恢复，请谨慎操作。</p>
                 </ModalBody>
                 <ModalFooter>

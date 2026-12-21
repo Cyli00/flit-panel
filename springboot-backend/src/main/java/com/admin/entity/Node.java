@@ -29,6 +29,12 @@ public class Node extends BaseEntity {
     @TableField(exist = false)
     private boolean inUse;
 
+    @TableField(exist = false)
+    private boolean ptls;
+
+    @TableField(exist = false)
+    private boolean ptlsPool;
+
     public String managementState() {
         if (secret.startsWith("mtls:")) return "mtls";
         if (secret.startsWith("unbound:")) return "unbound";
