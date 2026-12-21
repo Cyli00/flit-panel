@@ -33,7 +33,11 @@ public class RelayDeploy {
 
     private record DeleteServices(List<String> names) {}
 
-    private record Step(long node, String action, Object body, String reverse, Object previous) {
+    static final class UncertainCommit extends RuntimeException {
+        UncertainCommit(String reason) { super(reason); }
+    }
+
+    record Step(long node, String action, Object body, String reverse, Object previous) {
         void invoke(boolean rollback) {
             String type = rollback ? reverse : action;
             Object request = rollback ? previous : body;
@@ -50,9 +54,13 @@ public class RelayDeploy {
         }
     }
 
-    private R execute(List<Step> steps, Supplier<R> commit) {
+    private static R execute(List<Step> steps, Supplier<R> commit) {
+        return execute(steps, commit, 60, 60);
+    }
+
+    static R execute(List<Step> steps, Supplier<R> commit, int timeout, int rollbackTimeout) {
         var done = new ArrayDeque<Step>();
-        long deadline = System.nanoTime() + 60_000_000_000L;
+        long deadline = System.nanoTime() + timeout * 1_000_000_000L;
         try {
             for (Step step : steps) {
                 if (System.nanoTime() > deadline || Thread.currentThread().isInterrupted())
@@ -63,9 +71,16 @@ public class RelayDeploy {
             R result = commit.get();
             if (result.getCode() != 0) throw new RequestRejectedException(result.getMsg());
             return result;
+        } catch (UncertainCommit unknown) {
+            return R.err(unknown.getMessage());
         } catch (RuntimeException error) {
             boolean restored = true;
+            long rollbackDeadline = System.nanoTime() + rollbackTimeout * 1_000_000_000L;
             for (Step step : done) {
+                if (System.nanoTime() >= rollbackDeadline || Thread.currentThread().isInterrupted()) {
+                    restored = false;
+                    break;
+                }
                 try {
                     step.invoke(true);
                 } catch (RuntimeException failure) {

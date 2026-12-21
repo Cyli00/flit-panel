@@ -2,7 +2,6 @@ package com.admin.service;
 
 import com.admin.agent.AgentPeers;
 import com.admin.common.lang.R;
-import com.admin.common.utils.WebSocketServer;
 import com.admin.entity.Node;
 import com.admin.entity.Tunnel;
 import com.admin.mapper.NodeMapper;
@@ -12,7 +11,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
-import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -30,14 +29,6 @@ public class RelayUpgrade {
     private final TunnelMapper tunnels;
     private final NodeMapper nodes;
     private final JdbcTemplate jdbc;
-
-    private record Batch(long node, boolean exit, List<String> names) {
-        boolean apply(String from, String to) {
-            var request = Map.of("from", from, "to", to, "names", names, "exit", exit);
-            var reply = WebSocketServer.send_msg(node, request, "SwitchRelay");
-            return "OK".equals(reply.getMsg());
-        }
-    }
 
     public static R whileStable(Supplier<R> task) {
         if (!topology.readLock().tryLock()) {
@@ -116,22 +107,21 @@ public class RelayUpgrade {
 
     private R switchNodes(Tunnel tunnel, List<String> names) {
         String old = tunnel.getProtocol();
-        var attempted = new ArrayDeque<Batch>();
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
-        try {
-            for (boolean exit : new boolean[]{true, false}) {
-                long node = exit ? tunnel.getOutNodeId() : tunnel.getInNodeId();
-                for (int i = 0; i < names.size(); i += 64) {
-                    if (System.nanoTime() >= deadline || Thread.currentThread().isInterrupted()) {
-                        return restore(attempted, old);
-                    }
-                    Batch step = new Batch(node, exit, names.subList(i, Math.min(i + 64, names.size())));
-                    attempted.push(step);
-                    if (!step.apply(old, AgentPeers.PROTOCOL)) {
-                        return restore(attempted, old);
-                    }
-                }
+        var steps = new ArrayList<RelayDeploy.Step>();
+        for (boolean exit : new boolean[]{true, false}) {
+            long node = exit ? tunnel.getOutNodeId() : tunnel.getInNodeId();
+            for (int i = 0; i < names.size(); i += 64) {
+                var batch = names.subList(i, Math.min(i + 64, names.size()));
+                steps.add(new RelayDeploy.Step(node, "SwitchRelay",
+                        Map.of("from", old, "to", AgentPeers.PROTOCOL, "names", batch, "exit", exit),
+                        "SwitchRelay", Map.of("from", AgentPeers.PROTOCOL, "to", old, "names", batch, "exit", exit)));
             }
+        }
+        return RelayDeploy.execute(steps, () -> commitUpgrade(tunnel, old), 15, 12);
+    }
+
+    private R commitUpgrade(Tunnel tunnel, String old) {
+        try {
             if (jdbc.update("UPDATE tunnel SET protocol=?,updated_time=? WHERE id=? AND protocol=? AND in_node_id=? AND out_node_id=?",
                     AgentPeers.PROTOCOL, System.currentTimeMillis(), tunnel.getId(), old, tunnel.getInNodeId(), tunnel.getOutNodeId()) == 1) {
                 return R.ok();
@@ -144,26 +134,15 @@ public class RelayUpgrade {
                     return R.ok();
                 }
                 if (current == null || !old.equals(current.getProtocol())) {
-                    return R.err("隧道已变化，请重新核对隧道状态");
+                    throw new RelayDeploy.UncertainCommit("隧道已变化，请重新核对隧道状态");
                 }
+            } catch (RelayDeploy.UncertainCommit changed) {
+                throw changed;
             } catch (RuntimeException lookupFailed) {
                 log.error("无法确认隧道 {} 协议写入结果", tunnel.getId());
-                return R.err("数据库写入结果未知，请恢复数据库后重新核对隧道状态");
+                throw new RelayDeploy.UncertainCommit("数据库写入结果未知，请恢复数据库后重新核对隧道状态");
             }
         }
-        return restore(attempted, old);
-    }
-
-    private R restore(ArrayDeque<Batch> attempted, String old) {
-        boolean confirmed = true;
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(12);
-        for (Batch batch : attempted) {
-            if (System.nanoTime() >= deadline || Thread.currentThread().isInterrupted()) {
-                confirmed = false;
-                break;
-            }
-            confirmed &= batch.apply(AgentPeers.PROTOCOL, old);
-        }
-        return R.err(confirmed ? "切换失败，节点已恢复原协议" : "部分节点状态未确认，恢复连接后请重试双向验证切换并检查流量");
+        return R.err("切换失败，隧道协议未更新");
     }
 }
