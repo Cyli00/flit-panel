@@ -1363,6 +1363,45 @@ class PanelIT {
     }
 
     @Test
+    @org.junit.jupiter.api.Timeout(60)
+    @EnabledIfEnvironmentVariable(named = "FLIT_AGENT_BIN", matches = ".+")
+    void nodeClockIsMeasuredOnlyOnCapableAuthenticatedSessions(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path temp) throws Exception {
+        useTestAgentPort();
+        String token = adminToken();
+        var form = Map.of("name", "clock", "ip", "127.0.0.1", "serverIp", "127.0.0.1",
+                "portSta", 19150, "portEnd", 19159);
+        assertEquals(0, post("/api/v1/node/create", token, form).getIntValue("code"));
+        long id = inboundNode(token, "clock").getLongValue("id");
+        String ticket = post("/api/v1/node/monitor-ticket", token, "{}").getString("data");
+        var legacy = new CompletableFuture<JSONObject>();
+        var measured = new CompletableFuture<JSONObject>();
+        try (var ws = monitor(ticket, new TextWebSocketHandler() {
+            @Override
+            protected void handleTextMessage(WebSocketSession session, TextMessage message) {
+                var event = JSON.parseObject(message.getPayload());
+                if (!"info".equals(event.getString("type"))) return;
+                var metrics = event.getJSONObject("data");
+                if (event.getLongValue("id") == nodeId) legacy.complete(metrics);
+                if (event.getLongValue("id") == id && metrics.containsKey("clock"))
+                    measured.complete(metrics.getJSONObject("clock"));
+            }
+        }); var agent = new LiveAgent(temp, LEGACY_PORT, UUID.randomUUID().toString())) {
+            node.sendRaw(JSON.toJSONString(Map.of("memory_usage", 25, "clock", Map.of("offsetMs", 10000))));
+            assertFalse(legacy.get(5, TimeUnit.SECONDS).containsKey("clock"));
+            agent.cli(temp, invitation(id), true, "-enroll");
+            agent.start(false);
+            online(id, agent, "1.3.0");
+            var reading = measured.get(15, TimeUnit.SECONDS);
+            assertNotNull(reading.getLong("offsetMs"));
+            assertNotNull(reading.getLong("rttMs"));
+            long rtt = reading.getLongValue("rttMs");
+            assertTrue(rtt >= 0 && rtt <= 2000);
+            assertTrue(Math.abs(reading.getLongValue("offsetMs")) <= rtt / 2 + 100);
+        }
+    }
+
+    @Test
     void monthlyNodeTraffic() throws Exception {
         String token = adminToken();
         String ticket = post("/api/v1/node/monitor-ticket", token, "{}").getString("data");

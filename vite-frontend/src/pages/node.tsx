@@ -33,6 +33,36 @@ interface MonthlyTraffic {
   nextReset: number;
 }
 
+interface ClockSample {
+  offsetMs: number;
+  rttMs: number;
+}
+
+function ClockOffset({ sample }: { sample?: ClockSample }) {
+  if (!sample || !Number.isSafeInteger(sample.offsetMs) || !Number.isSafeInteger(sample.rttMs)
+      || sample.rttMs < 0 || sample.rttMs > 2000) {
+    return <span className="text-xs text-default-400">未测量</span>;
+  }
+
+  const magnitude = Math.abs(sample.offsetMs);
+  const minimum = magnitude - Math.ceil(sample.rttMs / 2);
+  const warning = minimum >= 5000;
+  const color = minimum >= 60000 ? "danger" : "warning";
+  const duration = magnitude < 1000 ? `${magnitude} ms`
+    : magnitude < 60_000 ? `${(magnitude / 1000).toFixed(1)} 秒`
+    : magnitude < 3_600_000 ? `${Math.floor(magnitude / 60_000)}分${Math.floor(magnitude / 1000) % 60}秒`
+    : magnitude < 86_400_000 ? `${(magnitude / 3_600_000).toFixed(1)} 小时`
+    : `${Math.floor(magnitude / 86_400_000)} 天`;
+  const text = minimum <= 0 ? "接近一致" : `${sample.offsetMs > 0 ? "快" : "慢"} ${duration}`;
+  const detail = `相对面板估算，往返 ${sample.rttMs} ms${warning ? "，请检查节点和面板的时间同步服务" : ""}`;
+
+  return warning ? (
+    <Chip color={color} variant="flat" size="sm" title={detail}>偏差过大 · {text}</Chip>
+  ) : (
+    <span className="text-xs tabular-nums" title={detail}>{text}</span>
+  );
+}
+
 interface Node {
   monthlyTraffic?: MonthlyTraffic;
   portRange?: string;
@@ -52,6 +82,7 @@ interface Node {
   status: number; // 1: 在线, 0: 离线
   connectionStatus: 'online' | 'offline';
   systemInfo?: {
+    clock?: ClockSample;
     cpuUsage: number;
     memoryUsage: number;
     uploadTraffic: number;
@@ -265,7 +296,7 @@ export default function NodePage() {
           return {
             ...node,
             connectionStatus: messageData === 1 ? 'online' : 'offline',
-            systemInfo: messageData === 0 ? null : node.systemInfo
+            systemInfo: null
           };
         }
         return node;
@@ -316,6 +347,7 @@ export default function NodePage() {
               connectionStatus: 'online',
               monthlyTraffic: systemInfo.monthlyTraffic ?? node.monthlyTraffic,
               systemInfo: {
+                clock: systemInfo.clock,
                 cpuUsage: parseFloat(systemInfo.cpu_usage) || 0,
                 memoryUsage: parseFloat(systemInfo.memory_usage) || 0,
                 uploadTraffic: currentUpload,
@@ -737,6 +769,12 @@ export default function NodePage() {
                         }
                       </span>
                     </div>
+                    <div className="flex min-h-6 items-center justify-between gap-1 text-sm">
+                      <span className="shrink-0 text-default-600" title="以面板服务器的时间为准">时钟偏差</span>
+                      {node.connectionStatus === 'online'
+                        ? <ClockOffset sample={node.systemInfo?.clock} />
+                        : <span className="text-xs">-</span>}
+                    </div>
                   </div>
 
                   {/* 系统监控 */}
@@ -1084,7 +1122,7 @@ export default function NodePage() {
               {installation?.local ? (
                 <Alert variant="flat" color="warning" description="请先将已核验的 install.sh 放在节点当前目录。" />
               ) : (
-                <p className="text-sm text-default-600">自动下载并校验安装脚本和 Agent。重新接入时会保留隧道和端口，现有连接可能中断。</p>
+                <p className="text-sm text-default-600">自动下载并校验脚本和 Agent。缺少校时服务时会尝试安装 Chrony。重新接入会保留隧道和端口，现有连接可能中断。</p>
               )}
               <Divider />
               <div className="space-y-2">

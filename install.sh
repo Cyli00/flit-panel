@@ -22,6 +22,122 @@ service_ctl() {
     timeout 45 systemctl "$@"
 }
 
+clock_is_host_managed() {
+    [[ -f /.dockerenv || -f /run/.containerenv || -e /run/systemd/container ]] && return 0
+    if command -v systemd-detect-virt >/dev/null && timeout 3 systemd-detect-virt --container --quiet; then
+        return 0
+    fi
+    local caps
+    caps=$(awk '/^CapEff:/ {print $2}' /proc/self/status) || return 0
+    [[ ! "$caps" =~ ^[0-9a-fA-F]{8,16}$ ]] || (( (16#${caps: -8} & (1 << 25)) == 0 ))
+}
+
+clock_property() {
+    command -v timedatectl >/dev/null && timeout 3 timedatectl show -p "$1" --value 2>/dev/null
+}
+
+clock_unit() {
+    local units=(chrony.service chronyd.service ntpsec.service ntp.service ntpd.service openntpd.service systemd-timesyncd.service)
+    local states
+    if ! states=$(timeout 15 systemctl show --no-pager -p Id -p LoadState -p ActiveState -p UnitFileState "${units[@]}"); then
+        echo "无法查询系统校时服务，跳过自动安装" >&2
+        return 1
+    fi
+    awk -v providers="${units[*]}" '
+        BEGIN {
+            RS=""
+            count=split(providers, names)
+            for (i=1; i<=count; i++) allowed[names[i]]=1
+        }
+        {
+            delete field
+            for (i=1; i<=NF; i++) {
+                split($i, kv, "=")
+                field[kv[1]]=kv[2]
+            }
+            unit=field["Id"]
+            if (!(unit in allowed)) next
+            if (field["LoadState"] == "not-found") { missing++; next }
+            if (field["ActiveState"] ~ /^(active|activating)$/) { active=unit; exit }
+            if (field["UnitFileState"] ~ /^enabled(-runtime)?$/) enabled=unit
+            if (field["UnitFileState"] == "disabled" && !disabled) disabled=unit
+        }
+        END {
+            if (active) print active
+            else if (enabled) print enabled
+            else if (disabled) print disabled
+            else if (missing == count) print "missing"
+            else print "unavailable"
+        }
+    ' <<< "$states"
+}
+
+install_chrony() (
+    umask 022
+    if command -v apt-get >/dev/null; then
+        local opts=(-o Acquire::Retries=1 -o Acquire::http::Timeout=10 -o DPkg::Lock::Timeout=10)
+        if ! timeout 10 apt-cache show chrony >/dev/null 2>&1; then
+            timeout -k 10 75 apt-get "${opts[@]}" update || return 1
+        fi
+        DEBIAN_FRONTEND=noninteractive timeout -k 20 120 apt-get "${opts[@]}" -y --no-remove --no-install-recommends install chrony
+    elif command -v dnf >/dev/null; then
+        timeout -k 20 120 dnf -y --setopt=retries=1 install chrony
+    elif command -v yum >/dev/null; then
+        timeout -k 20 120 yum -y --setopt=retries=1 install chrony
+    elif command -v zypper >/dev/null; then
+        timeout -k 20 120 zypper --non-interactive install --no-recommends chrony
+    elif command -v pacman >/dev/null; then
+        timeout -k 20 120 pacman -S --needed --noconfirm chrony
+    else
+        return 1
+    fi
+)
+
+wait_for_clock() {
+    local unit=$1 deadline=$((SECONDS + 20))
+    if [[ "$unit" == chrony.service || "$unit" == chronyd.service ]] && command -v chronyc >/dev/null; then
+        timeout 22 chronyc -n waitsync 20 1 0 1 >/dev/null
+        return
+    fi
+    command -v timedatectl >/dev/null || return 1
+    while ((SECONDS < deadline)); do
+        [[ $(clock_property NTPSynchronized) == yes ]] && return 0
+        sleep 1
+    done
+    return 1
+}
+
+prepare_clock() {
+    local unit
+    if clock_is_host_managed; then
+        echo "警告 · 当前环境由宿主机管理时间或缺少校时权限，请确认宿主机已同步" >&2
+        return 1
+    fi
+    unit=$(clock_unit) || return 1
+    if [[ "$unit" == missing || "$unit" == unavailable ]] && [[ $(clock_property NTP) == yes ]]; then
+        unit=system
+    fi
+    if [[ "$unit" == missing ]]; then
+        if [[ -n "$offline" ]]; then
+            echo "离线模式未找到校时服务，跳过安装 Chrony" >&2
+            return 1
+        fi
+        echo "未找到校时服务，正在安装 Chrony"
+        install_chrony || return 1
+        unit=$(clock_unit) || return 1
+    fi
+    if [[ "$unit" == unavailable || "$unit" == missing || -z "$unit" ]]; then
+        echo "未找到可启用的校时服务，请检查服务是否已被屏蔽" >&2
+        return 1
+    fi
+    if [[ "$unit" != system ]] && ! timeout 3 systemctl is-active --quiet "$unit"; then
+        service_ctl enable --now "$unit" || return 1
+    fi
+    echo "正在确认时间同步（$unit）"
+    wait_for_clock "$unit" || return 1
+    echo "系统时间已同步（$unit）"
+}
+
 download() {
     local name=$1 dest=$2
     if [[ -n "$offline" ]]; then
@@ -182,17 +298,20 @@ install_agent() {
         [[ -f "$dir/config.json" && -s "$dir/gost.json" ]] || fail "原配置不完整，已停止以免覆盖"
         echo "检测到已有节点，将保留节点 ID、业务端口和隧道配置。切换时现有连接可能中断"
     fi
+    if [[ "$mode" == --update && ! -f "$dir/config.json" ]]; then fail "首次安装请使用面板的安装命令"; fi
     stage=$(mktemp -d "$dir/.stage.XXXXXXXX")
+    if ! prepare_clock </dev/null; then
+        echo "警告 · 未确认系统时间同步，继续安装并严格校验证书。请检查 NTP 服务、时间源及系统时间" >&2
+    fi
     verify_binary
     echo "[2/4] 检查节点身份、面板证书和转发配置"
     if [[ "$mode" == --update ]]; then
-        [[ -f "$dir/config.json" ]] || fail "首次安装请使用面板的安装命令"
         cp -- "$dir/config.json" "$stage/config.json"
         [[ $(identity_state "$stage") == active ]] || fail "旧版节点请在面板点击「安全迁移」，使用该节点的专属命令"
     else
         local previous=()
         if [[ -f "$dir/config.json" ]]; then previous=(-previous "$dir/config.json"); fi
-        (cd "$stage" && timeout 35 ./gost -enroll "${previous[@]}") || fail "注册失败，原服务未改动。请核对节点、接入地址和邀请有效期"
+        (cd "$stage" && timeout 35 ./gost -enroll "${previous[@]}") || fail "注册失败，原服务未改动。请核对系统时间、节点、接入地址和邀请有效期"
         if [[ -n "${FLIT_CA_SHA256:-}" ]]; then echo "已验证 CA SHA-256  $FLIT_CA_SHA256"; fi
     fi
     if [[ -s "$dir/gost.json" ]]; then
@@ -234,7 +353,7 @@ install_agent() {
 
 main() {
     if [[ "$mode" == --help || "$mode" == -h ]]; then
-        echo "安装与迁移请复制面板中的专属命令。可用 --status、--update、--recover、--uninstall，支持 --offline 发布目录"
+        echo "安装与迁移请复制面板中的专属命令。可用 --sync-time、--status、--update、--recover、--uninstall，支持 --offline 发布目录"
         return
     fi
     [[ "$EUID" == 0 && "$(uname -s)" == Linux ]] || fail "请以 root 身份在 Linux 上运行"
@@ -261,6 +380,8 @@ main() {
     trap finish EXIT
     trap 'exit 130' INT TERM
     case "$mode" in
+        --sync-time)
+            prepare_clock </dev/null || fail "未确认系统时间同步，请检查宿主机和 NTP 服务" ;;
         --enroll|--update)
             mkdir -p -- "$dir"
             install_agent ;;

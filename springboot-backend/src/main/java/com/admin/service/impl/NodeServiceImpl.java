@@ -331,7 +331,8 @@ public class NodeServiceImpl extends ServiceImpl<NodeMapper, Node> implements No
                 command = "(set -eu; umask 077; work=$(mktemp -d /tmp/flit-install.XXXXXXXX); "
                         + "trap 'rm -f -- \"$work/install.sh\"; rmdir -- \"$work\"' EXIT; cd \"$work\"; "
                         + "curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 45 --max-filesize 1048576 --retry 2 --retry-max-time 90 "
-                        + "'" + source + "/install.sh' -o install.sh; "
+                        + "'" + source + "/install.sh' -o install.sh || { rc=$?; if [ \"$rc\" -eq 60 ]; then "
+                        + "echo '安装脚本证书校验失败，请检查节点系统时间、CA 和下载地址' >&2; fi; exit \"$rc\"; }; "
                         + "echo '" + installSha256 + "  install.sh' | sha256sum -c -; " + command + ")";
             }
             return new InstallCommand(command, grant.fingerprint(), local);

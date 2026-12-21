@@ -53,6 +53,7 @@ public class WebSocketInterceptor extends HttpSessionHandshakeInterceptor {
             attributes.put("nodeVersion", version);
             attributes.put("ptls", !identity.legacy() && "1".equals(serverHttpRequest.getServletRequest().getParameter("ptls")));
             attributes.put("ptlsPool", !identity.legacy() && "1".equals(serverHttpRequest.getServletRequest().getParameter("ptlsPool")));
+            attributes.put("clockProbe", !identity.legacy() && "1".equals(serverHttpRequest.getServletRequest().getParameter("clockProbe")));
             attributes.put("http",http);
             attributes.put("tls",tls);
             attributes.put("socks",socks);

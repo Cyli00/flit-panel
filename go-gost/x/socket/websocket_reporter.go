@@ -49,9 +49,10 @@ type MemoryInfo struct {
 
 // CommandMessage 命令消息结构体
 type CommandMessage struct {
-	Type      string      `json:"type"`
-	Data      interface{} `json:"data"`
-	RequestId string      `json:"requestId,omitempty"`
+	receivedAt int64
+	Type       string      `json:"type"`
+	Data       interface{} `json:"data"`
+	RequestId  string      `json:"requestId,omitempty"`
 }
 
 // CommandResponse 命令响应结构体
@@ -116,6 +117,7 @@ func (w *WebSocketReporter) run(ctx context.Context) error {
 	query := url.Values{"type": {"1"}, "version": {"1.3.0"}, "http": {strconv.Itoa(flags.HTTP)}, "tls": {strconv.Itoa(flags.TLS)}, "socks": {strconv.Itoa(flags.Socks)}}
 	query.Set("ptls", "1")
 	query.Set("ptlsPool", "1")
+	query.Set("clockProbe", "1")
 	endpoint := url.URL{Scheme: "wss", Host: w.client.Address(), Path: "/system-info", RawQuery: query.Encode()}
 	dialer := websocket.Dialer{HandshakeTimeout: 10 * time.Second, TLSClientConfig: w.client.TLSConfig()}
 	conn, resp, err := dialer.DialContext(ctx, endpoint.String(), nil)
@@ -151,6 +153,7 @@ func (w *WebSocketReporter) run(ctx context.Context) error {
 				failures <- err
 				return
 			}
+			cmd.receivedAt = time.Now().UnixMilli()
 			if len(cmd.RequestId) == 0 || len(cmd.RequestId) > 128 || len(cmd.Type) > 64 {
 				failures <- errors.New("无效节点命令")
 				return
@@ -183,7 +186,14 @@ func (w *WebSocketReporter) run(ctx context.Context) error {
 		case <-metrics.C:
 			payload = w.collectSystemInfo()
 		case cmd := <-commands:
-			payload = w.routeCommand(cmd)
+			if cmd.Type == "ClockProbe" {
+				payload = CommandResponse{
+					Type: "ClockProbeResponse", RequestId: cmd.RequestId, Success: true,
+					Data: map[string]int64{"receivedAt": cmd.receivedAt, "sentAt": time.Now().UnixMilli()},
+				}
+			} else {
+				payload = w.routeCommand(cmd)
+			}
 		}
 		conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 		if err := conn.WriteJSON(payload); err != nil {

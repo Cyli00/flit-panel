@@ -109,6 +109,9 @@ public class WebSocketServer extends TextWebSocketHandler implements SubProtocol
                 return;
             }
             attributes.put("inbound", new InboundSync(attributes));
+            if (!agent.legacy() && Boolean.TRUE.equals(attributes.get("clockProbe"))) {
+                attributes.put("clock", new NodeClock());
+            }
             synchronized (session) {
                 previous = nodeSessions.put(agent.nodeId(), session);
                 if (!agent.legacy()) send(session, "{\"type\":\"ready\"}");
@@ -218,7 +221,14 @@ public class WebSocketServer extends TextWebSocketHandler implements SubProtocol
             return;
         }
         try {
+            long receivedAt = System.currentTimeMillis();
+            long receivedTick = System.nanoTime();
+            NodeClock clock = (NodeClock) session.getAttributes().get("clock");
             JSONObject payload = JSON.parseObject(agent.decode(message.getPayload()));
+            if ("ClockProbeResponse".equals(payload.get("type"))) {
+                if (clock != null) clock.accept(payload, receivedAt, receivedTick);
+                return;
+            }
             if (payload.containsKey("requestId")) {
                 completeCommand(session, payload);
                 return;
@@ -234,6 +244,12 @@ public class WebSocketServer extends TextWebSocketHandler implements SubProtocol
                 if (payload.get(field) instanceof Number value) {
                     metrics.put(field, value);
                 }
+            }
+            if (clock != null) {
+                var sample = clock.current(receivedTick);
+                if (sample != null) metrics.put("clock", sample);
+                String probe = clock.probe(System.currentTimeMillis(), System.nanoTime());
+                if (probe != null) send(session, probe);
             }
             try {
                 var monthly = traffic.record(agent, metrics, System.currentTimeMillis());
