@@ -13,6 +13,8 @@ public class NodeUpdateDto {
     @NotNull(message = "节点ID不能为空")
     private Long id;
 
+    private Long updatedTime;
+
     @NotBlank(message = "节点名称不能为空")
     private String name;
 
@@ -33,6 +35,10 @@ public class NodeUpdateDto {
     private Integer portEnd;
 
     private String portRange;
+
+    @Min(1)
+    @Max(31)
+    private Integer trafficResetDay;
 
     @Min(0)
     @Max(1)

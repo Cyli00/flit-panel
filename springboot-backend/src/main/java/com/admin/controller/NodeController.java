@@ -7,7 +7,6 @@ import com.admin.common.dto.NodeDto;
 import com.admin.common.dto.NodeUpdateDto;
 import com.admin.common.lang.R;
 import com.admin.common.utils.AdminSocketTickets;
-import com.admin.agent.AgentEnrollment;
 import com.admin.common.utils.WebSocketServer;
 import jakarta.annotation.Resource;
 import jakarta.servlet.http.HttpServletResponse;
@@ -66,22 +65,19 @@ public class NodeController extends BaseController {
     @LogAnnotation
     @RequireRole
     @PostMapping("/delete")
-    public R delete(@RequestBody Map<String, Object> params) {
-        Long id = Long.valueOf(params.get("id").toString());
-        return nodeService.deleteNode(id);
+    public R delete(@RequestBody Map<String, Long> params) {
+        return nodeService.deleteNode(params.get("id"));
     }
 
     @Resource
-    private AgentEnrollment enrollment;
+    private WebSocketServer connections;
 
     @RequireRole
     @PostMapping("/revoke")
     public R revoke(@RequestBody Map<String, Long> params) {
         Long id = params.get("id");
-        if (id == null || id < 1 || !enrollment.revoke(id)) {
-            return R.err("节点不存在");
-        }
-        WebSocketServer.disconnectNode(id);
+        if (id == null || id < 1) return R.err("节点 ID 无效");
+        if (!connections.revokeNode(id)) return R.err("节点不存在或尚未接入，请刷新重试");
         return R.ok();
     }
 

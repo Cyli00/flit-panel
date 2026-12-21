@@ -66,8 +66,7 @@ fingerprint() {
         (SELECT COUNT(*) FROM information_schema.routines WHERE routine_schema=DATABASE()) +
         (SELECT COUNT(*) FROM information_schema.events WHERE event_schema=DATABASE())")
     [[ "$unexpected" == 0 ]] || fail "发现自定义视图、触发器、存储过程或事件，需要单独审核"
-    sql -e 'SELECT forward_id, transport, batch, input_bytes, output_bytes FROM flow_receipt LIMIT 0;
-        SELECT user_id, revision, digest, password_version FROM subscription_key LIMIT 0;'
+    sql -e 'SELECT forward_id, transport, batch, input_bytes, output_bytes FROM flow_receipt LIMIT 0;'
     for table in "${tables[@]}"; do
         sql -e "SELECT '$table', COUNT(*) FROM \`$table\`"
     done
@@ -108,13 +107,17 @@ restore() {
     if ! sql < "$input" > /dev/null 2>"$work/$label.err"; then
         fail "MySQL $label 导入失败，请检查单库备份、兼容性及超时设置"
     fi
-    local -a tables=(forward node speed_limit statistics_flow tunnel user user_tunnel vite_config flow_receipt subscription_key)
+    local -a tables=(forward node speed_limit statistics_flow tunnel user user_tunnel vite_config flow_receipt)
     local count names
     count=$(sql -e 'SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()')
-    case "$count" in
-        10) ;;
-        12) tables+=(chain_tunnel forward_port) ;;
-        13) tables+=(chain_tunnel forward_port padding_scheme_config) ;;
+    if [[ $(sql -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='subscription_key'") == 1 ]]; then
+        tables+=(subscription_key)
+    fi
+    case $((count - ${#tables[@]})) in
+        0) ;;
+        2) tables+=(chain_tunnel forward_port) ;;
+        3) tables+=(chain_tunnel forward_port padding_scheme_config) ;;
+        4) tables+=(chain_tunnel forward_port padding_scheme_config node_traffic) ;;
         *) fail "业务表数量不匹配，请先核对部署版本及自定义表" ;;
     esac
     printf -v names '\x60%s\x60,' "${tables[@]}"
@@ -140,7 +143,7 @@ main() {
     if [[ ${1:-} == --help ]]; then
         echo "用法 · bash mysql_upgrade.sh 已停写导出的单库备份.sql"
         echo "依次在无网络、无宿主挂载的临时 MySQL 5.7、8.0、8.4 恢复。5.7 镜像需要 amd64。"
-        echo "适用于迁移至 003、004 或 005 的标准面板库。需要充足的临时磁盘，默认单次操作上限 3600 秒。"
+        echo "适用于迁移至 002、004、005 或 006 的标准面板库。需要充足的临时磁盘，默认单次操作上限 3600 秒。"
         return
     fi
     [[ $# == 1 && -f "$1" && ! -L "$1" && -s "$1" ]] || fail "需要一个非空的单库 SQL 导出文件"

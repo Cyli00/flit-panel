@@ -19,6 +19,7 @@ import java.util.Objects;
 
 @Service
 public final class AgentEnrollment {
+    private static final String REVOKED_LEGACY = "revoked:legacy:";
     private record Invitation(String tokenHash, String previous, Instant expires, String pending, String csrHash, byte[] cert) {}
     private final Map<Long, Invitation> invitations = new HashMap<>();
     private final SecureRandom random = new SecureRandom();
@@ -48,9 +49,14 @@ public final class AgentEnrollment {
         byte[] ca = authority.certificate();
         String fingerprint = AgentAuthority.digest(ca);
         String previous = node.getSecret();
+        Node stored = nodes.selectById(node.getId());
+        if (stored == null || !previous.equals(stored.getSecret()))
+            throw new com.admin.common.exception.RequestRejectedException("节点接入状态已变化，请刷新重试");
+        String previousDigest = previous.startsWith(REVOKED_LEGACY)
+                ? previous.substring(REVOKED_LEGACY.length()) : hash(previous);
         String bundle = Base64.getEncoder().encodeToString(JSON.toJSONBytes(Map.of(
                 "nodeId", node.getId(), "addr", address, "token", token, "ca", Base64.getEncoder().encodeToString(ca),
-                "fingerprint", fingerprint, "previous", hash(previous))));
+                "fingerprint", fingerprint, "previous", previousDigest)));
         invitations.put(node.getId(), new Invitation(hash(token), previous, Instant.now().plusSeconds(600), null, null, null));
         return new Grant(bundle, fingerprint);
     }
@@ -137,11 +143,25 @@ public final class AgentEnrollment {
     }
 
     public synchronized boolean revoke(long id) {
-        invitations.remove(id);
+        Node node = nodes.selectById(id);
+        if (node == null || "unbound".equals(node.managementState())) return false;
+        if ("revoked".equals(node.managementState())) return true;
         byte[] nonce = new byte[32];
         random.nextBytes(nonce);
-        return nodes.update(null, new UpdateWrapper<Node>().eq("id", id)
-                .set("secret", "revoked:" + AgentAuthority.digest(nonce)).set("status", 0)) == 1;
+        String revoked = "legacy".equals(node.managementState())
+                ? REVOKED_LEGACY + hash(node.getSecret()) : "revoked:" + AgentAuthority.digest(nonce);
+        if (nodes.update(null, new UpdateWrapper<Node>().eq("id", id).eq("secret", node.getSecret())
+                .set("secret", revoked).set("status", 0)) != 1) return false;
+        invitations.remove(id);
+        return true;
+    }
+
+    public synchronized boolean deleteInactive(Node node) {
+        if (node.requiresRevocation()) return false;
+        if (nodes.delete(new QueryWrapper<Node>().eq("id", node.getId()).eq("secret", node.getSecret())) != 1)
+            return false;
+        invitations.remove(node.getId());
+        return true;
     }
 
     byte[] renew(AgentIdentity identity, byte[] csr) throws Exception {

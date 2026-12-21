@@ -9,6 +9,8 @@ import { Chip } from "@heroui/chip";
 import { Spinner } from "@heroui/spinner";
 import { Divider } from "@heroui/divider";
 import { Alert } from "@heroui/alert";
+import { Switch } from "@heroui/switch";
+import { PlusIcon } from "@/components/icons";
 import toast from 'react-hot-toast';
 
 
@@ -23,6 +25,8 @@ import {
 } from "@/api";
 
 type Hop = { nodes: number[]; strategy: string; paddingConfigId?: number };
+const strategies: Record<string, string> = { fifo: "顺序主备", round: "轮询", rand: "随机" };
+const hopLabel = (index: number, length: number) => index === 0 ? "入口" : index === length - 1 ? "出口" : "中转 " + index;
 const emptyHop = (): Hop => ({ nodes: [], strategy: "fifo" });
 
 interface Tunnel {
@@ -478,21 +482,9 @@ export default function TunnelPage() {
     
       <div className="px-3 lg:px-6 py-8">
         {/* 页面头部 */}
-        <div className="flex items-center justify-between mb-6">
-        <div className="flex-1">
+        <div className="mb-6 flex items-center justify-end gap-2">
           <PaddingEditor policies={policies} onChange={setPolicies} />
-        </div>
-
-        <Button
-              size="sm"
-              variant="flat"
-              color="primary"
-              onPress={handleAdd}
-             
-            >
-              新增
-            </Button>
-     
+          <Button size="sm" variant="flat" color="primary" onPress={handleAdd}>新增</Button>
         </div>
 
         {/* 隧道卡片网格 */}
@@ -532,47 +524,64 @@ export default function TunnelPage() {
                   
                   <CardBody className="pt-0 pb-3">
                     <div className="space-y-2">
-                      {/* 流程展示 */}
-                      <div className="space-y-1.5">
-                        <div className="p-2 bg-default-50 dark:bg-default-100/50 rounded border border-default-200 dark:border-default-300">
-                          <div className="flex items-center justify-between mb-1">
-                            <span className="text-xs font-medium text-default-600">入口节点</span>
+                      {tunnel.hops?.length ? (
+                        <div className="space-y-1.5">
+                          {tunnel.hops.map((hop, index, groups) => (
+                            <div className="rounded border border-divider bg-default-50 p-2 text-xs dark:bg-default-100/50" key={index}>
+                              <div className="mb-1 flex items-center justify-between gap-2 text-default-600">
+                                <span className="font-medium">{hopLabel(index, groups.length)}</span>
+                                {index > 0 && (
+                                  <span>{hop.paddingConfigId ? 'PTLS' : 'mTLS'} · {strategies[hop.strategy]}</span>
+                                )}
+                              </div>
+                              <div className="break-words font-mono">{hop.nodes.map(getNodeName).join(' / ')}</div>
+                              {(index === 0 || index === groups.length - 1) && (
+                                <div className="truncate font-mono text-default-500">
+                                  {getDisplayIp(index === 0 ? tunnel.inIp : tunnel.outIp)}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="space-y-1.5">
+                          <div className="p-2 bg-default-50 dark:bg-default-100/50 rounded border border-default-200 dark:border-default-300">
+                            <div className="flex items-center justify-between mb-1">
+                              <span className="text-xs font-medium text-default-600">入口节点</span>
+                            </div>
+                            <code className="text-xs font-mono text-foreground block truncate">
+                              {getNodeName(tunnel.inNodeId)}
+                            </code>
+                            <code className="text-xs font-mono text-default-500 block truncate">
+                              {getDisplayIp(tunnel.inIp)}
+                            </code>
                           </div>
-                          <code className="text-xs font-mono text-foreground block truncate">
-                            {getNodeName(tunnel.inNodeId)}
-                          </code>
-                          <code className="text-xs font-mono text-default-500 block truncate">
-                            {getDisplayIp(tunnel.inIp)}
-                          </code>
-                        </div>
-                        
-                        <div className="text-center py-0.5">
-                          <svg className="w-3 h-3 text-default-400 mx-auto" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 14l-7 7m0 0l-7-7m7 7V3" />
-                          </svg>
-                        </div>
-                        
-                        <div className="p-2 bg-default-50 dark:bg-default-100/50 rounded border border-default-200 dark:border-default-300">
-                          <div className="flex items-center justify-between mb-1">
-                            <span className="text-xs font-medium text-default-600">
-                              {tunnel.type === 1 ? '出口节点（同入口）' : '出口节点'}
-                            </span>
-                          </div>
-                          <code className="text-xs font-mono text-foreground block truncate">
-                            {tunnel.type === 1 ? getNodeName(tunnel.inNodeId) : getNodeName(tunnel.outNodeId)}
-                          </code>
-                          <code className="text-xs font-mono text-default-500 block truncate">
-                            {tunnel.type === 1 ? getDisplayIp(tunnel.inIp) : getDisplayIp(tunnel.outIp)}
-                          </code>
-                        </div>
-                      </div>
 
-                      {tunnel.type === 2 && (
+                          <div className="text-center py-0.5">
+                            <svg className="w-3 h-3 text-default-400 mx-auto" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 14l-7 7m0 0l-7-7m7 7V3" />
+                            </svg>
+                          </div>
+
+                          <div className="p-2 bg-default-50 dark:bg-default-100/50 rounded border border-default-200 dark:border-default-300">
+                            <div className="flex items-center justify-between mb-1">
+                              <span className="text-xs font-medium text-default-600">
+                                {tunnel.type === 1 ? '出口节点（同入口）' : '出口节点'}
+                              </span>
+                            </div>
+                            <code className="text-xs font-mono text-foreground block truncate">
+                              {tunnel.type === 1 ? getNodeName(tunnel.inNodeId) : getNodeName(tunnel.outNodeId)}
+                            </code>
+                            <code className="text-xs font-mono text-default-500 block truncate">
+                              {tunnel.type === 1 ? getDisplayIp(tunnel.inIp) : getDisplayIp(tunnel.outIp)}
+                            </code>
+                          </div>
+                        </div>
+                      )}
+
+                      {tunnel.type === 2 && !tunnel.hops?.length && (
                         <div className="flex items-center justify-between text-xs gap-2">
-                          {tunnel.hops ? (
-                            <span className="break-all text-success-700">{tunnel.hops.map(h =>
-                              (h.paddingConfigId ? "ptls · " : "") + h.nodes.map(getNodeName).join(" / ")).join(" → ")}</span>
-                          ) : tunnel.protocol === "flit-tls" ? (
+                          {tunnel.protocol === "flit-tls" ? (
                             <span className="text-success-700">节点间双向验证已启用</span>
                           ) : (
                             <>
@@ -805,6 +814,7 @@ export default function TunnelPage() {
                       <Input
                         label="TCP监听地址"
                         placeholder="请输入TCP监听地址"
+                        description="双栈填写 [::]，仅 IPv4 填写 0.0.0.0。"
                         value={form.tcpListenAddr}
                         onChange={(e) => setForm(prev => ({ ...prev, tcpListenAddr: e.target.value }))}
                         isInvalid={!!errors.tcpListenAddr}
@@ -836,7 +846,8 @@ export default function TunnelPage() {
                     {/* 隧道转发时显示出口网卡配置 */}
                     {form.type === 2 && (
                       <Input
-                        label="出口网卡名或IP"
+                        label="出口网卡名或 IP"
+                        description="多网卡节点可指定出口，留空使用默认网卡。"
                         placeholder="请输入出口网卡名或IP"
                         value={form.interfaceName}
                         onChange={(e) => setForm(prev => ({ ...prev, interfaceName: e.target.value }))}
@@ -920,63 +931,91 @@ export default function TunnelPage() {
                             </SelectItem>
                           ))}
                         </Select>
-                        {!isEdit && form.protocol === "flit-tls" && (
-                          <Button variant="flat" onPress={() => setForm(prev => ({ ...prev,
-                            hops: prev.hops ? undefined : [emptyHop(), emptyHop()] }))}>
-                            {form.hops ? "改用单入口、单出口" : "编排多入口、中转或多出口"}
-                          </Button>
+                        {(form.hops || (!isEdit && form.protocol === "flit-tls")) && (
+                          <>
+                            <Divider />
+                            <div className="flex items-center justify-between gap-2">
+                              <h3 className="text-lg font-semibold">多跳链路</h3>
+                              {!isEdit && (
+                                <Switch size="sm" aria-label="多跳链路" isSelected={!!form.hops}
+                                  onValueChange={enabled => setForm(prev => ({
+                                    ...prev, hops: enabled ? [emptyHop(), emptyHop()] : undefined
+                                  }))} />
+                              )}
+                            </div>
+                          </>
                         )}
                         {form.hops?.map((hop, index, groups) => {
                           const last = index === groups.length - 1;
                           const middle = index > 0 && !last;
-                          const title = index === 0 ? "入口" : last ? "出口" : `中转 ${index}`;
-                          const change = (patch: Partial<Hop>) => setForm(prev => ({ ...prev,
-                            hops: prev.hops?.map((h, i) => i === index ? { ...h, ...patch } : h) }));
-                          return <div className="space-y-2 rounded-xl border border-default-200 p-3" key={index}>
-                            {index > 0 && <Select label="从上一跳接入" isDisabled={isEdit} disallowEmptySelection
-                              selectedKeys={[String(hop.paddingConfigId || 0)]}
-                              items={[{ id: 0, name: "mTLS" }, ...policies.map(p => ({ id:p.id, name:"ptls · " + p.name }))]}
-                              onChange={e => change({ paddingConfigId: Number(e.target.value) || undefined })}>
-                              {item => <SelectItem key={String(item.id)}>{item.name}</SelectItem>}
-                            </Select>}
-                            {isEdit ? <p className="text-sm">{title} · {hop.nodes.map(getNodeName).join(" / ")} · {hop.strategy}</p> : <>
-                              <Select selectionMode="multiple" label={middle ? title : "附加" + title} placeholder="选择安全在线节点"
-                                selectedKeys={hop.nodes.map(String)}
-                                disabledKeys={nodes.filter(n => !ready(n.id) || [form.inNodeId, form.outNodeId].includes(n.id)
-                                  || groups.some((g,i) => i !== index && g.nodes.includes(n.id))).map(n => String(n.id))}
-                                onSelectionChange={keys => { if (keys !== "all") change({ nodes: Array.from(keys, Number) }); }}>
-                                {nodes.map(n => <SelectItem key={String(n.id)}>{n.name}</SelectItem>)}
-                              </Select>
-                              {index > 0 && <Select label="上游选路策略" selectedKeys={[hop.strategy]}
-                                onChange={e => change({ strategy: e.target.value })} disallowEmptySelection>
-                                <SelectItem key="fifo">顺序主备</SelectItem>
-                                <SelectItem key="round">轮询</SelectItem>
-                                <SelectItem key="rand">随机</SelectItem>
-                              </Select>}
-                              {middle && <Button size="sm" variant="light" color="danger" onPress={() =>
-                                setForm(prev => ({ ...prev, hops: groups.filter((_,i) => i !== index) }))}>移除此跳</Button>}
-                              {!last && groups.length < 10 && <Button size="sm" variant="flat" onPress={() =>
-                                setForm(prev => ({ ...prev, hops: [...groups.slice(0,index+1), emptyHop(), ...groups.slice(index+1)] }))}>在此后添加中转</Button>}
-                            </>}
-                          </div>;
+                          const title = hopLabel(index, groups.length);
+                          const change = (patch: Partial<Hop>) => setForm(prev => ({
+                            ...prev, hops: prev.hops?.map((h, i) => i === index ? { ...h, ...patch } : h)
+                          }));
+                          const primary = index === 0 ? form.inNodeId : last ? form.outNodeId : null;
+                          const policy = policies.find(item => item.id === hop.paddingConfigId);
+                          return (
+                            <div className="space-y-3" key={index}>
+                              <section className="space-y-3 rounded-xl border border-divider p-3">
+                                <div className="flex items-center justify-between gap-2">
+                                  <h4 className="min-w-0 truncate text-sm font-semibold">
+                                    {title}
+                                    {!isEdit && primary && <span className="ml-2 font-normal text-default-500">{getNodeName(primary)}</span>}
+                                  </h4>
+                                  {middle && !isEdit && (
+                                    <Button size="sm" variant="flat" color="danger" onPress={() =>
+                                      setForm(prev => ({ ...prev, hops: groups.filter((_, i) => i !== index) }))}>移除中转</Button>
+                                  )}
+                                </div>
+                                {isEdit ? (
+                                  <div className="space-y-1 text-sm">
+                                    <p className="break-words">{hop.nodes.map(getNodeName).join(" / ")}</p>
+                                    {index > 0 && (
+                                      <p className="text-xs text-default-500">
+                                        {hop.paddingConfigId ? "PTLS · " + (policy?.name ?? "已绑定策略") : "mTLS"} · {strategies[hop.strategy]}
+                                      </p>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <>
+                                    <Select variant="bordered" selectionMode="multiple" label={middle ? "中转节点" : "附加" + title + "节点"}
+                                      placeholder={middle ? "选择已安全接入的在线节点" : "可选"}
+                                      selectedKeys={hop.nodes.map(String)}
+                                      disabledKeys={nodes.filter(n => !ready(n.id) || [form.inNodeId, form.outNodeId].includes(n.id)
+                                        || groups.some((g, i) => i !== index && g.nodes.includes(n.id))).map(n => String(n.id))}
+                                      onSelectionChange={keys => { if (keys !== "all") change({ nodes: Array.from(keys, Number) }); }}>
+                                      {nodes.map(n => <SelectItem key={String(n.id)}>{n.name}</SelectItem>)}
+                                    </Select>
+                                    {index > 0 && (
+                                      <div className="grid gap-3 sm:grid-cols-2">
+                                        <Select variant="bordered" label="接入协议" disallowEmptySelection
+                                          selectedKeys={[String(hop.paddingConfigId || 0)]}
+                                          items={[{ id: 0, name: "mTLS" }, ...policies.map(p => ({ id: p.id, name: "PTLS · " + p.name }))]}
+                                          onSelectionChange={keys => change({ paddingConfigId: Number(Array.from(keys)[0]) || undefined })}>
+                                          {item => <SelectItem key={String(item.id)}>{item.name}</SelectItem>}
+                                        </Select>
+                                        <Select variant="bordered" label="上游选路策略" disallowEmptySelection selectedKeys={[hop.strategy]}
+                                          onSelectionChange={keys => change({ strategy: String(Array.from(keys)[0]) })}>
+                                          {Object.entries(strategies).map(([key, name]) => <SelectItem key={key}>{name}</SelectItem>)}
+                                        </Select>
+                                      </div>
+                                    )}
+                                  </>
+                                )}
+                              </section>
+                              {!isEdit && !last && groups.length < 10 && (
+                                <div className="flex justify-center">
+                                  <Button size="sm" variant="flat" color="primary" startContent={<PlusIcon className="h-3 w-3" />}
+                                    onPress={() => setForm(prev => ({
+                                      ...prev, hops: [...groups.slice(0, index + 1), emptyHop(), ...groups.slice(index + 1)]
+                                    }))}>添加中转</Button>
+                                </div>
+                              )}
+                            </div>
+                          );
                         })}
                       </>
                     )}
-
-                    <Alert
-                        color="primary"
-                        variant="flat"
-                        title="TCP,UDP监听地址"
-                        description="V6或者双栈填写[::],V4填写0.0.0.0。不懂的就去看文档网站内的说明"
-                        className="mt-4"
-                      />
-                      <Alert
-                        color="primary"
-                        variant="flat"
-                        title="出口网卡名或IP"
-                        description="用于多IP服务器指定使用那个IP和出口服务器通讯，不懂的默认为空就行"
-                        className="mt-4"
-                      />
                   </div>
                 </ModalBody>
                 <ModalFooter>
@@ -998,18 +1037,21 @@ export default function TunnelPage() {
 
         <Modal
           isOpen={!!upgrade}
+          backdrop="blur"
+          placement="center"
+          scrollBehavior="inside"
           isDismissable={!switching}
           isKeyboardDismissDisabled={switching}
           onClose={() => { if (!switching) setUpgrade(null); }}
         >
           <ModalContent>
-            <ModalHeader>启用节点间双向验证</ModalHeader>
+            <ModalHeader className="text-xl font-bold">启用节点间双向验证</ModalHeader>
             <ModalBody className="text-sm">
               <p>将切换「{upgrade?.name}」下的全部转发，保留端口、目标和暂停状态。切换时已有连接可能中断，请在维护窗口操作。</p>
               <p>新连接需面板授权，授权缓存 30 秒。面板离线时新的连接可能失败。完成后不能通过编辑降级。</p>
             </ModalBody>
             <ModalFooter>
-              <Button variant="flat" isDisabled={switching} onPress={() => setUpgrade(null)}>取消</Button>
+              <Button variant="light" isDisabled={switching} onPress={() => setUpgrade(null)}>取消</Button>
               <Button color="primary" isLoading={switching} onPress={secureTunnel}>确认切换</Button>
             </ModalFooter>
           </ModalContent>

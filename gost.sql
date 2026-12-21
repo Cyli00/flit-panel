@@ -317,14 +317,6 @@ CREATE TABLE IF NOT EXISTS `flow_receipt` (
   CONSTRAINT `fk_flow_receipt_forward` FOREIGN KEY (`forward_id`) REFERENCES `forward` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
-CREATE TABLE IF NOT EXISTS `subscription_key` (
-  `user_id` int NOT NULL,
-  `revision` bigint NOT NULL,
-  `digest` binary(32) DEFAULT NULL,
-  `password_version` char(16) CHARACTER SET ascii COLLATE ascii_bin DEFAULT NULL,
-  PRIMARY KEY (`user_id`),
-  CONSTRAINT `fk_subscription_key_user` FOREIGN KEY (`user_id`) REFERENCES `user` (`id`) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 CREATE TABLE IF NOT EXISTS chain_tunnel (
   tunnel_id int NOT NULL,
   inx int NOT NULL,
@@ -362,6 +354,19 @@ CREATE TABLE IF NOT EXISTS padding_scheme_config (
   updated_time bigint NOT NULL,
   PRIMARY KEY(id),
   UNIQUE KEY uk_padding_name(name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS node_traffic (
+  node_id int NOT NULL,
+  reset_day tinyint unsigned NOT NULL DEFAULT 1,
+  next_reset bigint NOT NULL,
+  uploaded bigint NOT NULL DEFAULT 0,
+  downloaded bigint NOT NULL DEFAULT 0,
+  last_sent bigint DEFAULT NULL,
+  last_received bigint DEFAULT NULL,
+  last_uptime bigint DEFAULT NULL,
+  sampled_at bigint DEFAULT NULL,
+  PRIMARY KEY (node_id),
+  CONSTRAINT fk_node_traffic FOREIGN KEY (node_id) REFERENCES node(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 ALTER TABLE chain_tunnel ADD CONSTRAINT fk_path_padding FOREIGN KEY(padding_config_id) REFERENCES padding_scheme_config(id);
 COMMIT;

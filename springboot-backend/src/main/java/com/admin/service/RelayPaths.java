@@ -60,8 +60,12 @@ public class RelayPaths {
             node.setPortRange(node.getPortSta() + "-" + node.getPortEnd());
     }
 
-    public boolean references(long node) {
-        return jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM chain_tunnel WHERE node_id=?)", Boolean.class, node);
+    public Set<Long> referencedNodes() {
+        return new HashSet<>(jdbc.queryForList("""
+                SELECT node_id FROM chain_tunnel
+                UNION SELECT in_node_id FROM tunnel
+                UNION SELECT out_node_id FROM tunnel
+                """, Long.class));
     }
 
     public void validate(List<Hop> hops, Tunnel tunnel) {

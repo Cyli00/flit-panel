@@ -93,7 +93,6 @@ class PanelIT {
         r.add("flit.release", () -> "v1.3.0");
         r.add("flit.install.sha256", () -> SCRIPT_DIGEST);
         r.add("agent.legacy-port", () -> LEGACY_PORT);
-        r.add("subscription.legacy-until", () -> java.time.Instant.now().plusSeconds(600).toString());
         r.add("agent.legacy-until", () -> java.time.Instant.now().plusSeconds(600).toString());
         r.add("agent.pki-dir", () -> System.getProperty("java.io.tmpdir") + "/flit-test-" + TLS_PORT);
         r.add("jwt-secret", () -> "integration-test-jwt-secret");
@@ -351,58 +350,6 @@ class PanelIT {
         assertEquals(401, post("/api/v1/user/package", token, "{}").getIntValue("code"));
         assertNull(login("changer", "Passw0rd!"));
         assertNotNull(login("changer", "N3w-passw0rd"));
-    }
-
-    private EntityExchangeResult<String> subscribe(String token, String suffix) {
-        return rest.get().uri("/api/v1/open_api/sub_store" + suffix).headers(h -> h.setBearerAuth(token))
-                .exchange().returnResult(String.class);
-    }
-
-    @Test
-    void subscriptionKeyIsScopedOneTimeVisibleAndRevocable() throws Exception {
-        long owner = user("subscriber", md5("Passw0rd!"), 100, 5);
-        long other = user("someone", "x", 10, 0);
-        long tunnel = tunnel("owned");
-        long mine = userTunnel(owner, tunnel, 2, 7);
-        long theirs = userTunnel(other, tunnel, 1, 42);
-        String jwt = login("subscriber", "Passw0rd!");
-        String path = "/api/v1/user/subscription";
-        var first = post(path, jwt, Map.of("action", "issue", "revision", 0)).getJSONObject("data");
-        String key = first.getString("token");
-        assertNotNull(key);
-        assertEquals(409, post(path, jwt, Map.of("action", "issue", "revision", 0)).getIntValue("code"));
-        var status = post(path, jwt, Map.of("action", "status"));
-        assertTrue(status.getJSONObject("data").getBooleanValue("active"));
-        assertFalse(status.toJSONString().contains(key));
-        assertEquals(401, post("/api/v1/user/package", key, "{}").getIntValue("code"));
-        assertEquals(401, subscribe(jwt, "").getStatus().value());
-        assertEquals(401, subscribe(key, "?pwd=ignored").getStatus().value());
-        var usage = subscribe(key, "");
-        assertEquals(200, usage.getStatus().value());
-        assertTrue(usage.getResponseBody().startsWith("upload=5; download=0; total=107374182400;"));
-        assertEquals(usage.getResponseBody(), usage.getResponseHeaders().getFirst("subscription-userinfo"));
-        assertEquals("no-store", usage.getResponseHeaders().getCacheControl());
-        assertTrue(subscribe(key, "?tunnel=" + mine).getResponseBody().startsWith("upload=7;"));
-        assertEquals(404, subscribe(key, "?tunnel=" + theirs).getStatus().value());
-        assertEquals(0, post(path, jwt, Map.of("action", "revoke", "revision", 1)).getIntValue("code"));
-        assertEquals(401, subscribe(key, "").getStatus().value());
-        rest.get().uri("/api/v1/open_api/sub_store?user=subscriber&pwd=Passw0rd!").exchange().expectStatus().isEqualTo(401);
-        String next = post(path, jwt, Map.of("action", "issue", "revision", 2)).getJSONObject("data").getString("token");
-        assertNotEquals(key, next);
-        assertEquals(409, post(path, jwt, Map.of("action", "revoke", "revision", 1)).getIntValue("code"));
-        assertEquals(200, subscribe(next, "").getStatus().value());
-        jdbc.update("UPDATE user SET pwd=? WHERE id=?", md5("new-password"), owner);
-        assertEquals(401, subscribe(next, "").getStatus().value());
-    }
-
-    @Test
-    void subStoreAcceptsBcryptPassword() throws Exception {
-        user("sub", md5("Passw0rd!"), 100, 0);
-        assertNotNull(login("sub", "Passw0rd!")); // 触发升级
-        String r = rest.get().uri("/api/v1/open_api/sub_store?user=sub&pwd=Passw0rd!").exchange().returnResult(String.class).getResponseBody();
-        assertTrue(r.contains("upload="), r);
-        String bad = rest.get().uri("/api/v1/open_api/sub_store?user=sub&pwd=nope").exchange().returnResult(String.class).getResponseBody();
-        assertFalse(bad.contains("upload="), bad);
     }
 
     // ---------------------------------------------------------------- 审查补测：登录迁移与并发写
@@ -1321,6 +1268,216 @@ class PanelIT {
             assertEquals(1008, closed.get(5, TimeUnit.SECONDS).getCode());
         } finally {
             if (ws.isOpen()) ws.close();
+        }
+    }
+
+    private JSONObject inboundNode(String token, String name) {
+        return post("/api/v1/node/list", token, Map.of()).getJSONArray("data").stream()
+                .map(item -> (JSONObject) item).filter(item -> name.equals(item.getString("name")))
+                .findFirst().orElseThrow();
+    }
+
+    private void awaitInbound(java.net.ServerSocket target, byte[] request, boolean allowed) throws Exception {
+        for (int i = 0; i < 25; i++) {
+            try (var client = new java.net.Socket()) {
+                client.connect(new java.net.InetSocketAddress("127.0.0.1", 19000), 1500);
+                client.setSoTimeout(2000);
+                client.getOutputStream().write(request);
+                try (var accepted = target.accept()) {
+                    accepted.setSoTimeout(2000);
+                    byte[] received;
+                    try {
+                        received = accepted.getInputStream().readNBytes(request.length);
+                    } catch (java.net.SocketException reset) {
+                        received = new byte[0];
+                    }
+                    if (received.length > 0) {
+                        assertArrayEquals(request, received);
+                        accepted.getOutputStream().write(42);
+                        assertEquals(42, client.getInputStream().read());
+                    }
+                    if ((received.length > 0) == allowed) return;
+                }
+            }
+            Thread.sleep(150);
+        }
+        fail("未按预期" + (allowed ? "放行" : "拦截") + "入站连接");
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(90)
+    @EnabledIfEnvironmentVariable(named = "FLIT_AGENT_BIN", matches = ".+")
+    void offlineInboundPolicy(@org.junit.jupiter.api.io.TempDir java.nio.file.Path temp) throws Exception {
+        useTestAgentPort();
+        String token = adminToken();
+        var form = new HashMap<String, Object>(Map.of("name", "inbound", "ip", "127.0.0.1",
+                "serverIp", "127.0.0.1", "portSta", 19000, "portEnd", 19008, "http", 1, "tls", 0, "socks", 0));
+        assertEquals(0, post("/api/v1/node/create", token, form).getIntValue("code"));
+        var created = inboundNode(token, "inbound");
+        long id = created.getLongValue("id");
+        assertEquals(1, created.getIntValue("http"));
+        form.put("id", id);
+        form.put("updatedTime", created.getLong("updatedTime"));
+        byte[] http = "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n".getBytes(StandardCharsets.US_ASCII);
+        byte[] socks = {5, 1, 0};
+        try (var agent = new LiveAgent(temp, LEGACY_PORT, UUID.randomUUID().toString());
+             var target = new java.net.ServerSocket(0, 8, java.net.InetAddress.getByName("127.0.0.1"));
+             var udp = new java.net.DatagramSocket(target.getLocalPort(), target.getInetAddress())) {
+            target.setSoTimeout(2500);
+            agent.cli(temp, invitation(id), true, "-enroll");
+            agent.start(false);
+            online(id, agent, "1.3.0");
+            long t = tunnel("inbound");
+            jdbc.update("UPDATE tunnel SET in_node_id=?,out_node_id=? WHERE id=?", id, id, t);
+            var result = post("/api/v1/forward/create", token, Map.of("name", "probe", "tunnelId", t,
+                    "inPort", 19000, "remoteAddr", "127.0.0.1:" + target.getLocalPort()));
+            assertEquals(0, result.getIntValue("code"), result.getString("msg"));
+            awaitInbound(target, http, false);
+            awaitInbound(target, socks, true);
+            agent.close();
+            offline(id);
+            form.put("tls", 1);
+            assertEquals(0, post("/api/v1/node/update", token, form).getIntValue("code"));
+            form.put("socks", 1);
+            form.put("http", 0);
+            assertNotEquals(0, post("/api/v1/node/update", token, form).getIntValue("code"));
+            var saved = inboundNode(token, "inbound");
+            assertEquals(0, saved.getIntValue("socks"));
+            form.put("updatedTime", saved.getLong("updatedTime"));
+            assertEquals(0, post("/api/v1/node/update", token, form).getIntValue("code"));
+            agent.start(false);
+            online(id, agent, "1.3.0");
+            awaitInbound(target, http, true);
+            awaitInbound(target, socks, false);
+            awaitInbound(target, new byte[]{22, 3, 1, 0, 1, 1}, false);
+            assertEquals(1, inboundNode(token, "inbound").getIntValue("socks"));
+            LiveAgent.udpRoundTrip(19000, udp);
+            form.put("updatedTime", inboundNode(token, "inbound").getLong("updatedTime"));
+            form.put("tls", 0);
+            form.put("socks", 0);
+            assertEquals(0, post("/api/v1/node/update", token, form).getIntValue("code"));
+            awaitInbound(target, socks, true);
+            awaitInbound(target, new byte[]{22, 3, 1, 0, 1, 1}, true);
+        }
+    }
+
+    @Test
+    void monthlyNodeTraffic() throws Exception {
+        String token = adminToken();
+        String ticket = post("/api/v1/node/monitor-ticket", token, "{}").getString("data");
+        BlockingQueue<JSONObject> updates = new LinkedBlockingQueue<>();
+        var ws = monitor(ticket, new TextWebSocketHandler() {
+            @Override
+            protected void handleTextMessage(WebSocketSession s, TextMessage m) {
+                var event = JSON.parseObject(m.getPayload());
+                if ("info".equals(event.getString("type"))) updates.add(event.getJSONObject("data"));
+            }
+        });
+        try {
+            var form = new HashMap<String, Object>(Map.of("id", nodeId, "name", "it-node", "ip", "127.0.0.1",
+                    "serverIp", "127.0.0.1", "portSta", 10000, "portEnd", 10100, "trafficResetDay", 31));
+            assertEquals(1, inboundNode(token, "it-node").getJSONObject("monthlyTraffic").getIntValue("resetDay"));
+            assertEquals(0, post("/api/v1/node/update", token, form).getIntValue("code"));
+            int[][] readings = {{100, 200, 100, 0, 0}, {110, 215, 102, 10, 15},
+                    {110, 215, 102, 10, 15}, {120, 10, 104, 20, 15}, {15, 7, 1, 35, 22}};
+            for (var sample : readings) {
+                node.sendRaw(JSON.toJSONString(Map.of("memory_usage", 10, "uptime", sample[2],
+                        "bytes_transmitted", sample[0], "bytes_received", sample[1])));
+                var report = updates.poll(5, TimeUnit.SECONDS);
+                assertNotNull(report);
+                var traffic = report.getJSONObject("monthlyTraffic");
+                assertNotNull(traffic);
+                assertEquals(sample[3], traffic.getLongValue("uploaded"));
+                assertEquals(sample[4], traffic.getLongValue("downloaded"));
+                assertEquals(31, traffic.getIntValue("resetDay"));
+            }
+            form.put("trafficResetDay", 15);
+            assertEquals(0, post("/api/v1/node/update", token, form).getIntValue("code"));
+            var saved = inboundNode(token, "it-node").getJSONObject("monthlyTraffic");
+            assertEquals(15, saved.getIntValue("resetDay"));
+            assertEquals(35, saved.getLongValue("uploaded"));
+            assertEquals(22, saved.getLongValue("downloaded"));
+            jdbc.update("UPDATE node_traffic SET next_reset=1 WHERE node_id=?", nodeId);
+            assertEquals(0, inboundNode(token, "it-node").getJSONObject("monthlyTraffic").getLongValue("uploaded"));
+            node.sendRaw(JSON.toJSONString(Map.of("memory_usage", 10, "uptime", 6,
+                    "bytes_transmitted", 80, "bytes_received", 55)));
+            var reset = updates.poll(5, TimeUnit.SECONDS).getJSONObject("monthlyTraffic");
+            assertEquals(0, reset.getLongValue("uploaded"));
+            assertEquals(0, reset.getLongValue("downloaded"));
+            assertTrue(reset.getLongValue("nextReset") > System.currentTimeMillis());
+            node.close();
+            offline(nodeId);
+            assertEquals(15, inboundNode(token, "it-node").getJSONObject("monthlyTraffic").getIntValue("resetDay"));
+        } finally {
+            ws.close();
+        }
+    }
+
+    @Test
+    void connectedAndOfflineLegacyNodesMustBeRevokedBeforeDeletion() throws Exception {
+        var id = Map.of("id", nodeId);
+        String token = adminToken();
+        assertNotEquals(0, post("/api/v1/node/delete", token, id).getIntValue("code"));
+        assertEquals("legacy", inboundNode(token, "it-node").getString("management"));
+        node.close();
+        offline(nodeId);
+        assertNotEquals(0, post("/api/v1/node/delete", token, id).getIntValue("code"));
+        assertEquals(0, post("/api/v1/node/revoke", token, id).getIntValue("code"));
+        assertEquals("revoked", inboundNode(token, "it-node").getString("management"));
+        assertEquals(0, post("/api/v1/node/revoke", token, id).getIntValue("code"));
+        assertEquals(0, post("/api/v1/node/delete", token, id).getIntValue("code"));
+        assertTrue(post("/api/v1/node/list", token, "{}").getJSONArray("data").isEmpty());
+    }
+
+    @Test
+    void revocationPreservesReferencedNodeAndDoesNotAllowDeletion() {
+        String token = adminToken();
+        var id = Map.of("id", nodeId);
+        tunnel("linked");
+        assertEquals(0, post("/api/v1/node/revoke", token, id).getIntValue("code"));
+        assertTrue(inboundNode(token, "it-node").getBooleanValue("inUse"));
+        assertNotEquals(0, post("/api/v1/node/delete", token, id).getIntValue("code"));
+        assertEquals("revoked", inboundNode(token, "it-node").getString("management"));
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "FLIT_AGENT_BIN", matches = ".+")
+    void deletingAnUnboundNodeCancelsInvitationsAndReenrollmentRestoresProtection(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path temp) throws Exception {
+        useTestAgentPort();
+        var token = adminToken();
+        for (var name : List.of("unused", "active")) {
+            var create = post("/api/v1/node/create", token, Map.of("name", name, "ip", "127.0.0.1",
+                    "serverIp", "127.0.0.1", "portSta", 19110, "portEnd", 19120, "trafficResetDay", 21));
+            assertEquals(0, create.getIntValue("code"));
+            long id = inboundNode(token, name).getLongValue("id");
+            var body = Map.of("id", id);
+            assertNotEquals(0, post("/api/v1/node/revoke", token, body).getIntValue("code"));
+            var dir = temp.resolve(name);
+            try (var agent = new LiveAgent(dir, LEGACY_PORT, UUID.randomUUID().toString())) {
+                String grant = invitation(id);
+                if (name.equals("unused")) {
+                    assertEquals(0, post("/api/v1/node/delete", token, body).getIntValue("code"));
+                    agent.cli(dir, grant, false, "-enroll");
+                    continue;
+                }
+                for (int round = 0; round < 2; round++) {
+                    agent.cli(dir, round == 0 ? grant : invitation(id), true, "-enroll");
+                    agent.start(false);
+                    online(id, agent, "1.3.0");
+                    assertNotEquals(0, post("/api/v1/node/delete", token, body).getIntValue("code"));
+                    agent.check(true);
+                    agent.close();
+                    offline(id);
+                    assertNotEquals(0, post("/api/v1/node/delete", token, body).getIntValue("code"));
+                    assertEquals(0, post("/api/v1/node/revoke", token, body).getIntValue("code"));
+                    agent.check(false);
+                    var retained = inboundNode(token, name);
+                    assertEquals("revoked", retained.getString("management"));
+                    assertEquals(21, retained.getJSONObject("monthlyTraffic").getIntValue("resetDay"));
+                }
+                assertEquals(0, post("/api/v1/node/delete", token, body).getIntValue("code"));
+            }
         }
     }
 }

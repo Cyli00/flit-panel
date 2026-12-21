@@ -1,11 +1,9 @@
 package com.admin.service.impl;
 
 import com.admin.agent.AgentEnrollment;
-import com.admin.common.dto.GostDto;
 import com.admin.common.dto.NodeDto;
 import com.admin.common.dto.NodeUpdateDto;
 import com.admin.common.lang.R;
-import com.admin.common.exception.RequestRejectedException;
 import com.admin.common.exception.RequestRejectedException;
 import com.admin.common.utils.WebSocketServer;
 import com.admin.entity.Node;
@@ -15,7 +13,6 @@ import com.admin.mapper.NodeMapper;
 import com.admin.mapper.TunnelMapper;
 import com.admin.service.NodeService;
 import com.admin.service.ViteConfigService;
-import com.alibaba.fastjson2.JSONObject;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
 import org.springframework.beans.BeanUtils;
@@ -53,13 +50,7 @@ public class NodeServiceImpl extends ServiceImpl<NodeMapper, Node> implements No
     
     /** 错误响应消息 */
     private static final String ERROR_CREATE_MSG = "节点创建失败";
-    private static final String ERROR_UPDATE_MSG = "节点更新失败";
-    private static final String ERROR_DELETE_MSG = "节点删除失败";
     private static final String ERROR_NODE_NOT_FOUND = "节点不存在";
-    
-    /** 隧道使用检查相关消息 */
-    private static final String ERROR_IN_NODE_IN_USE = "该节点还有 %d 个隧道作为入口节点在使用，请先删除相关隧道";
-    private static final String ERROR_OUT_NODE_IN_USE = "该节点还有 %d 个隧道作为出口节点在使用，请先删除相关隧道";
     
     /** 端口范围验证相关消息 */
     private static final String ERROR_PORT_STA_REQUIRED = "起始端口不能为空";
@@ -79,6 +70,12 @@ public class NodeServiceImpl extends ServiceImpl<NodeMapper, Node> implements No
     private TransactionTemplate transactions;
 
     @Resource
+    private WebSocketServer connections;
+
+    @Resource
+    private com.admin.service.NodeTraffic traffic;
+
+    @Resource
     ViteConfigService viteConfigService;
 
     @Resource
@@ -90,6 +87,9 @@ public class NodeServiceImpl extends ServiceImpl<NodeMapper, Node> implements No
     @Value("${flit.install.sha256:}")
     private String installSha256;
 
+    @Value("${flit.install.base.url:}")
+    private String installBaseUrl;
+
     // ========== 公共接口实现 ==========
 
     /**
@@ -99,10 +99,13 @@ public class NodeServiceImpl extends ServiceImpl<NodeMapper, Node> implements No
      * @return 创建结果响应
      */
     @Override
+    @org.springframework.transaction.annotation.Transactional
     public R createNode(NodeDto nodeDto) {
         Node node = buildNewNode(nodeDto);
         boolean result = this.save(node);
-        return result ? R.ok(SUCCESS_CREATE_MSG) : R.err(ERROR_CREATE_MSG);
+        if (!result) return R.err(ERROR_CREATE_MSG);
+        traffic.configure(node.getId(), nodeDto.getTrafficResetDay());
+        return R.ok(SUCCESS_CREATE_MSG);
     }
 
 
@@ -117,6 +120,7 @@ public class NodeServiceImpl extends ServiceImpl<NodeMapper, Node> implements No
     public R getAllNodes() {
         List<Node> nodeList = this.list();
         hideNodeSecrets(nodeList);
+        traffic.attach(nodeList);
         return R.ok(nodeList);
     }
 
@@ -134,38 +138,26 @@ public class NodeServiceImpl extends ServiceImpl<NodeMapper, Node> implements No
             return R.err(ERROR_NODE_NOT_FOUND);
         }
 
-        Node updateNode = buildUpdateNode(nodeUpdateDto);
-        //1.1 如果节点在线 且传入更新的 http/tls/socks 任意一项与数据库不一致，则通过 WS 通知节点更新设置
-        boolean online = node.getStatus() != null && node.getStatus() == 1;
-        Integer newHttp = nodeUpdateDto.getHttp();
-        Integer newTls = nodeUpdateDto.getTls();
-        Integer newSocks = nodeUpdateDto.getSocks();
-
-        boolean httpChanged = newHttp != null && !newHttp.equals(node.getHttp());
-        boolean tlsChanged = newTls != null && !newTls.equals(node.getTls());
-        boolean socksChanged = newSocks != null && !newSocks.equals(node.getSocks());
-
-        if (online && (httpChanged || tlsChanged || socksChanged)) {
-            JSONObject req = new JSONObject();
-            req.put("http", httpChanged ? newHttp : node.getHttp());
-            req.put("tls", tlsChanged ? newTls : node.getTls());
-            req.put("socks", socksChanged ? newSocks : node.getSocks());
-
-            GostDto gostResult = WebSocketServer.send_msg(node.getId(), req, "SetProtocol");
-            if (!Objects.equals(gostResult.getMsg(), "OK")){
-                return R.err(gostResult.getMsg());
-            }
-        }
-
-
-        return transactions.execute(status -> {
-            if (!this.updateById(updateNode)) return R.err(ERROR_UPDATE_MSG);
+        Long revision = nodeUpdateDto.getUpdatedTime();
+        if (revision != null && !Objects.equals(revision, node.getUpdatedTime()))
+            return R.err("节点已被修改，请刷新后重试");
+        Node updateNode = buildUpdateNode(nodeUpdateDto, node);
+        var saved = transactions.execute(status -> {
+            var match = new UpdateWrapper<Node>().eq("id", node.getId());
+            if (node.getUpdatedTime() == null) match.isNull("updated_time");
+            else match.eq("updated_time", node.getUpdatedTime());
+            if (!this.update(updateNode, match)) return false;
+            traffic.configure(node.getId(), nodeUpdateDto.getTrafficResetDay());
             tunnelMapper.update(null, new UpdateWrapper<Tunnel>().eq("in_node_id", updateNode.getId())
                     .set("in_ip", updateNode.getIp()));
             tunnelMapper.update(null, new UpdateWrapper<Tunnel>().eq("out_node_id", updateNode.getId())
                     .set("out_ip", updateNode.getServerIp()));
-            return R.ok(SUCCESS_UPDATE_MSG);
+            return true;
         });
+        if (!Boolean.TRUE.equals(saved)) return R.err("节点已变更，请刷新后重试");
+        if (!connections.syncInbound(node.getId()))
+            return R.ok("配置已保存，等待节点确认入站策略");
+        return R.ok(SUCCESS_UPDATE_MSG);
     }
 
     /**
@@ -177,25 +169,18 @@ public class NodeServiceImpl extends ServiceImpl<NodeMapper, Node> implements No
      */
     @Override
     public R deleteNode(Long id) {
-        if (paths.references(id)) return R.err("节点正在隧道链中使用");
-        // 1. 验证节点是否存在
-        Node node = this.getById(id);
-        if (node == null) {
-            return R.err(ERROR_NODE_NOT_FOUND);
+        if (id == null || id < 1) return R.err("节点 ID 无效");
+        Node node = getById(id);
+        if (node == null) return R.err(ERROR_NODE_NOT_FOUND);
+        if (node.requiresRevocation()) return R.err("请先吊销节点接入凭据，再删除节点");
+        if (paths.referencedNodes().contains(id)) return R.err("请先移除引用此节点的隧道");
+        try {
+            if (!enrollment.deleteInactive(node)) return R.err("节点接入状态已变化，请刷新重试");
+        } catch (org.springframework.dao.DataIntegrityViolationException conflict) {
+            return R.err("节点仍被引用，请刷新后重试");
         }
-
-        // 2. 检查节点使用情况
-        R usageCheckResult = checkNodeUsage(id);
-        if (usageCheckResult.getCode() != 0) {
-            return usageCheckResult;
-        }
-
-        // 3. 执行删除操作
-        boolean result = this.removeById(id);
-        if (result) {
-            WebSocketServer.disconnectNode(id);
-        }
-        return result ? R.ok(SUCCESS_DELETE_MSG) : R.err(ERROR_DELETE_MSG);
+        connections.nodeDeleted(id);
+        return R.ok(SUCCESS_DELETE_MSG);
     }
 
     /**
@@ -248,7 +233,7 @@ public class NodeServiceImpl extends ServiceImpl<NodeMapper, Node> implements No
      * @param nodeUpdateDto 节点更新DTO
      * @return 构建完成的更新对象
      */
-    private Node buildUpdateNode(NodeUpdateDto nodeUpdateDto) {
+    private Node buildUpdateNode(NodeUpdateDto nodeUpdateDto, Node prior) {
         Node node = new Node();
         node.setId(nodeUpdateDto.getId());
         node.setName(nodeUpdateDto.getName());
@@ -258,8 +243,7 @@ public class NodeServiceImpl extends ServiceImpl<NodeMapper, Node> implements No
         node.setPortEnd(nodeUpdateDto.getPortEnd());
         node.setPortRange(nodeUpdateDto.getPortRange());
         if (node.getPortRange() == null) {
-            Node prior = getById(node.getId());
-            if (prior != null && Objects.equals(prior.getPortSta(), node.getPortSta())
+            if (Objects.equals(prior.getPortSta(), node.getPortSta())
                     && Objects.equals(prior.getPortEnd(), node.getPortEnd())) node.setPortRange(prior.getPortRange());
         }
         node.setHttp(nodeUpdateDto.getHttp());
@@ -269,7 +253,7 @@ public class NodeServiceImpl extends ServiceImpl<NodeMapper, Node> implements No
         validatePortRange(node.getPortSta(), node.getPortEnd());
         com.admin.service.RelayPaths.normalize(node);
         
-        node.setUpdatedTime(System.currentTimeMillis());
+        node.setUpdatedTime(Math.max(System.currentTimeMillis(), prior.getUpdatedTime() == null ? 1 : prior.getUpdatedTime() + 1));
         return node;
     }
 
@@ -279,71 +263,12 @@ public class NodeServiceImpl extends ServiceImpl<NodeMapper, Node> implements No
      * @param nodeList 节点列表
      */
     private void hideNodeSecrets(List<Node> nodeList) {
+        var inUse = paths.referencedNodes();
         for (Node node : nodeList) {
-            String credential = node.getSecret();
-            String mode = credential.startsWith("mtls:") ? "mtls"
-                    : credential.startsWith("unbound:") ? "unbound"
-                    : credential.startsWith("revoked:") ? "revoked" : "legacy";
-            node.setManagement(mode);
+            node.setManagement(node.managementState());
+            node.setInUse(inUse.contains(node.getId()));
             node.setSecret(null);
         }
-    }
-
-
-    /**
-     * 检查节点使用情况
-     * 验证是否有隧道正在使用该节点作为入口或出口节点
-     * 
-     * @param nodeId 节点ID
-     * @return 检查结果响应
-     */
-    private R checkNodeUsage(Long nodeId) {
-        // 检查入口节点使用情况
-        R inNodeCheckResult = checkInNodeUsage(nodeId);
-        if (inNodeCheckResult.getCode() != 0) {
-            return inNodeCheckResult;
-        }
-
-        // 检查出口节点使用情况
-        return checkOutNodeUsage(nodeId);
-    }
-
-    /**
-     * 检查节点作为入口节点的使用情况
-     * 
-     * @param nodeId 节点ID
-     * @return 检查结果响应
-     */
-    private R checkInNodeUsage(Long nodeId) {
-        QueryWrapper<Tunnel> query = new QueryWrapper<>();
-        query.eq("in_node_id", nodeId);
-        
-        long tunnelCount = tunnelMapper.selectCount(query);
-        if (tunnelCount > 0) {
-            String errorMsg = String.format(ERROR_IN_NODE_IN_USE, tunnelCount);
-            return R.err(errorMsg);
-        }
-        
-        return R.ok();
-    }
-
-    /**
-     * 检查节点作为出口节点的使用情况
-     * 
-     * @param nodeId 节点ID
-     * @return 检查结果响应
-     */
-    private R checkOutNodeUsage(Long nodeId) {
-        QueryWrapper<Tunnel> query = new QueryWrapper<>();
-        query.eq("out_node_id", nodeId);
-        
-        long tunnelCount = tunnelMapper.selectCount(query);
-        if (tunnelCount > 0) {
-            String errorMsg = String.format(ERROR_OUT_NODE_IN_USE, tunnelCount);
-            return R.err(errorMsg);
-        }
-        
-        return R.ok();
     }
 
     /**
@@ -385,7 +310,17 @@ public class NodeServiceImpl extends ServiceImpl<NodeMapper, Node> implements No
             if (!release.matches("dev|v[0-9]+[.][0-9]+[.][0-9]+")) {
                 return R.err("面板发布版本无效");
             }
-            boolean local = "dev".equals(release);
+            String source = installBaseUrl;
+            if (!source.isEmpty()) {
+                if (source.length() > 256 || !source.matches("https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*"))
+                    return R.err("安装包地址必须是有效的 HTTPS 目录");
+                var uri = java.net.URI.create(source);
+                if (uri.getHost() == null || uri.getPort() == 0 || uri.getPort() > 65535)
+                    return R.err("安装包地址的主机名或端口无效");
+            } else if (!"dev".equals(release)) {
+                source = "https://github.com/Cyli00/flit-panel/releases/download/" + release;
+            }
+            boolean local = source.isEmpty();
             if (!local && !installSha256.matches("[a-f0-9]{64}")) {
                 return R.err("缺少本版本的安装脚本摘要，请检查部署配置");
             }
@@ -395,11 +330,13 @@ public class NodeServiceImpl extends ServiceImpl<NodeMapper, Node> implements No
             if (!local) {
                 command = "(set -eu; umask 077; work=$(mktemp -d /tmp/flit-install.XXXXXXXX); "
                         + "trap 'rm -f -- \"$work/install.sh\"; rmdir -- \"$work\"' EXIT; cd \"$work\"; "
-                        + "curl -fsSL --proto '=https' --proto-redir '=https' --max-time 45 --max-filesize 1048576 --retry 2 "
-                        + "https://github.com/Cyli00/flit-panel/releases/download/" + release + "/install.sh -o install.sh; "
+                        + "curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 45 --max-filesize 1048576 --retry 2 --retry-max-time 90 "
+                        + "'" + source + "/install.sh' -o install.sh; "
                         + "echo '" + installSha256 + "  install.sh' | sha256sum -c -; " + command + ")";
             }
             return new InstallCommand(command, grant.fingerprint(), local);
+        } catch (RequestRejectedException e) {
+            return R.err(e.getMessage());
         } catch (IllegalArgumentException e) {
             return R.err("请将节点接入地址配置为主机名或 IP 加端口，IPv6 请加方括号");
         } catch (Exception e) {

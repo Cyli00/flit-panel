@@ -1,7 +1,6 @@
 package service
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -268,7 +267,7 @@ func (s *defaultService) Serve() error {
 			}
 
 			if flags := protocolBlock.Load(); flags != nil && *flags != (agent.Protocols{}) {
-				conn = wrapConnPDetection(conn)
+				conn = filterInbound(conn, *flags)
 			}
 
 			if err := s.handler.Handle(ctx, conn); err != nil {
@@ -397,128 +396,4 @@ type ServiceEvent struct {
 
 func (ServiceEvent) Type() observer.EventType {
 	return observer.EventStatus
-}
-
-func wrapConnPDetection(conn net.Conn) net.Conn {
-	return &detectConn{
-		Conn:   conn,
-		reader: bufio.NewReader(conn),
-	}
-}
-
-type detectConn struct {
-	net.Conn
-	reader   *bufio.Reader
-	detected bool
-}
-
-func (c *detectConn) Read(b []byte) (int, error) {
-	n, err := c.reader.Read(b)
-	if n > 0 && !c.detected {
-		c.detected = true
-		if detectProtocol(b[:n], c.Conn) {
-			return 0, fmt.Errorf("connection blocked")
-		}
-	}
-	return n, err
-}
-
-func detectProtocol(data []byte, conn net.Conn) (blocked bool) {
-	// 如果是 UDP，则不检测，直接放行
-	if conn.RemoteAddr().Network() == "udp" || conn.RemoteAddr().Network() == "udp4" || conn.RemoteAddr().Network() == "udp6" {
-		return false
-	}
-
-	flags := protocolBlock.Load()
-	if flags == nil {
-		return false
-	}
-	if flags.HTTP == 1 && detectHTTP(data) {
-		conn.Close()
-		return true
-	}
-
-	if flags.TLS == 1 && detectTLS(data) {
-		conn.Close()
-		return true
-	}
-
-	if flags.Socks == 1 && detectSOCKS(data) {
-		conn.Close()
-		return true
-	}
-
-	return false
-}
-
-func detectHTTP(data []byte) bool {
-	if len(data) < 3 {
-		return false
-	}
-	switch {
-	case len(data) >= 3 && data[0] == 'G' && data[1] == 'E' && data[2] == 'T':
-		return true
-	case len(data) >= 4 && data[0] == 'P' && data[1] == 'O' && data[2] == 'S' && data[3] == 'T':
-		return true
-	case len(data) >= 3 && data[0] == 'P' && data[1] == 'U' && data[2] == 'T':
-		return true
-	case len(data) >= 6 && data[0] == 'D' && data[1] == 'E' && data[2] == 'L' &&
-		data[3] == 'E' && data[4] == 'T' && data[5] == 'E':
-		return true
-	case len(data) >= 4 && data[0] == 'H' && data[1] == 'E' && data[2] == 'A' && data[3] == 'D':
-		return true
-	case len(data) >= 7 && data[0] == 'O' && data[1] == 'P' && data[2] == 'T' &&
-		data[3] == 'I' && data[4] == 'O' && data[5] == 'N' && data[6] == 'S':
-		return true
-	case len(data) >= 5 && data[0] == 'P' && data[1] == 'A' && data[2] == 'T' &&
-		data[3] == 'C' && data[4] == 'H':
-		return true
-	case len(data) >= 7 && data[0] == 'C' && data[1] == 'O' && data[2] == 'N' &&
-		data[3] == 'N' && data[4] == 'E' && data[5] == 'C' && data[6] == 'T': // HTTPS proxy
-		return true
-	default:
-		return false
-	}
-}
-
-func detectTLS(data []byte) bool {
-	if len(data) < 5 {
-		return false
-	}
-	if data[0] == 0x16 && data[1] == 0x03 && data[2] >= 0x01 && data[2] <= 0x04 {
-		return true
-	}
-	return false
-}
-
-func detectSOCKS(data []byte) bool {
-	if len(data) == 0 {
-		return false
-	}
-
-	switch data[0] {
-	case 0x04:
-		if len(data) < 7 {
-			return false
-		}
-		cmd := data[1]
-		if cmd != 0x01 && cmd != 0x02 {
-			return false
-		}
-		return true
-	case 0x05:
-		if len(data) < 2 {
-			return false
-		}
-		nMethods := int(data[1])
-		if len(data) < 2+nMethods {
-			return false
-		}
-		for _, method := range data[2 : 2+nMethods] {
-			if method == 0x00 || method == 0x02 {
-				return true
-			}
-		}
-	}
-	return false
 }

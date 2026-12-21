@@ -33,7 +33,7 @@ services:
         - >-
           MYSQL_PWD="$${MYSQL_PASSWORD}" mysql -hmysql -u"$${MYSQL_USER}"
           --ssl-mode=VERIFY_IDENTITY --ssl-ca=/etc/flit-db/ca.crt
-          "$${MYSQL_DATABASE}" -e 'SELECT revision FROM subscription_key LIMIT 0; SELECT batch FROM flow_receipt LIMIT 0'
+          "$${MYSQL_DATABASE}" -e 'SELECT batch FROM flow_receipt LIMIT 0'
       interval: 10s
       timeout: 8s
       start_period: 60s
@@ -52,7 +52,6 @@ services:
       DB_NAME: ${DB_NAME}
       DB_USER: ${DB_USER}
       DB_PASSWORD: ${DB_PASSWORD}
-      SUBSCRIPTION_LEGACY_UNTIL: ${SUBSCRIPTION_LEGACY_UNTIL:-}
       WS_ALLOWED_ORIGINS: ${WS_ALLOWED_ORIGINS:-}
       JWT_SECRET: ${JWT_SECRET}
       JWT_EXPIRE_DAYS: ${JWT_EXPIRE_DAYS:-7}

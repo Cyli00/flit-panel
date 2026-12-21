@@ -30,4 +30,20 @@ public class NodeDto {
     private Integer portEnd;
 
     private String portRange;
+
+    @Min(1)
+    @Max(31)
+    private Integer trafficResetDay;
+
+    @Min(0)
+    @Max(1)
+    private Integer http;
+
+    @Min(0)
+    @Max(1)
+    private Integer tls;
+
+    @Min(0)
+    @Max(1)
+    private Integer socks;
 }

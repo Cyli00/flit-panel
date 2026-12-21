@@ -1,16 +1,4 @@
-import Network, { panelBase } from "./network";
-
-export interface SubscriptionStatus {
-  active: boolean;
-  revision: number;
-  token?: string;
-}
-
-export const manageSubscription = (action: "status" | "issue" | "revoke", revision?: number) =>
-  Network.post<SubscriptionStatus>("/user/subscription", { action, revision });
-
-export const subscriptionEndpoint = () =>
-  panelBase() ? new URL("open_api/sub_store", panelBase()).href : "";
+import Network from "./network";
 
 // 登陆相关接口
 export interface LoginData {

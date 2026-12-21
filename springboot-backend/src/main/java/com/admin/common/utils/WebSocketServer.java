@@ -17,13 +17,19 @@ import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
 
+import jakarta.annotation.PreDestroy;
 import jakarta.annotation.Resource;
 import java.io.IOException;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
@@ -37,12 +43,30 @@ public class WebSocketServer extends TextWebSocketHandler implements SubProtocol
     private static final Map<Long, WebSocketSession> nodeSessions = new ConcurrentHashMap<>();
     private static final Map<String, PendingCommand> pendingRequests = new ConcurrentHashMap<>();
     private static final Semaphore commandSlots = new Semaphore(512);
+    private final ThreadPoolExecutor inboundWorkers = new ThreadPoolExecutor(2, 2, 30, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(128), Thread.ofPlatform().name("inbound-", 0).factory());
+
+    private record Protocols(int http, int tls, int socks) {}
+
+    private static final class InboundSync {
+        final AtomicBoolean queued = new AtomicBoolean();
+        volatile int remaining = 3;
+        Protocols applied;
+
+        InboundSync(Map<String, Object> attributes) {
+            applied = new Protocols(Integer.parseInt((String) attributes.get("http")),
+                    Integer.parseInt((String) attributes.get("tls")), Integer.parseInt((String) attributes.get("socks")));
+        }
+    }
+
     private final Set<WebSocketSession> monitors = ConcurrentHashMap.newKeySet();
 
     @Resource
     private AgentEnrollment enrollment;
     @Resource
     private NodeMapper nodes;
+    @Resource
+    private com.admin.service.NodeTraffic traffic;
     @Resource
     private TokenAuthChecker tokenAuthChecker;
     @Resource
@@ -79,24 +103,85 @@ public class WebSocketServer extends TextWebSocketHandler implements SubProtocol
                 return;
             }
             UpdateWrapper<Node> online = forNode(agent)
-                    .set("status", 1).set("version", attributes.get("nodeVersion"))
-                    .set("http", attributes.get("http")).set("tls", attributes.get("tls"))
-                    .set("socks", attributes.get("socks"));
+                    .set("status", 1).set("version", attributes.get("nodeVersion"));
             if (nodes.update(null, online) != 1) {
                 close(session);
                 return;
             }
-            previous = nodeSessions.put(agent.nodeId(), session);
+            attributes.put("inbound", new InboundSync(attributes));
+            synchronized (session) {
+                previous = nodeSessions.put(agent.nodeId(), session);
+                if (!agent.legacy()) send(session, "{\"type\":\"ready\"}");
+            }
         }
         if (previous != null) {
             close(previous);
         }
-        if (!agent.legacy()) {
-            send(session, "{\"type\":\"ready\"}");
-            if (supportsPadding(agent.nodeId())) padding.reconnect(agent.nodeId());
-        }
+        enqueueInbound(agent.nodeId(), session);
+        if (supportsPadding(agent.nodeId())) padding.reconnect(agent.nodeId());
         broadcast(agent.nodeId(), "status", 1);
         broadcast(agent.nodeId(), "management", agent.legacy() ? "legacy" : "mtls");
+    }
+
+    @PreDestroy
+    public void stopInboundWorkers() {
+        inboundWorkers.shutdownNow();
+    }
+
+    @Scheduled(fixedDelay = 3000)
+    public void retryInbound() {
+        nodeSessions.forEach(this::enqueueInbound);
+    }
+
+    private void enqueueInbound(long id, WebSocketSession session) {
+        InboundSync sync = (InboundSync) session.getAttributes().get("inbound");
+        if (sync.remaining == 0 || !sync.queued.compareAndSet(false, true)) return;
+        try {
+            inboundWorkers.execute(() -> {
+                try {
+                    applyInbound(id, session, false);
+                } finally {
+                    sync.queued.set(false);
+                }
+            });
+        } catch (RejectedExecutionException busy) {
+            sync.queued.set(false);
+        }
+    }
+
+    public boolean syncInbound(long id) {
+        var session = nodeSessions.get(id);
+        return session != null && applyInbound(id, session, true);
+    }
+
+    private boolean applyInbound(long id, WebSocketSession session, boolean edited) {
+        InboundSync sync = (InboundSync) session.getAttributes().get("inbound");
+        synchronized (sync) {
+            if (session != nodeSessions.get(id) || !session.isOpen()) return false;
+            if (edited) sync.remaining = 3;
+            if (sync.remaining == 0) return true;
+            sync.remaining--;
+            try {
+                Node node = nodes.selectById(id);
+                if (node == null || !Objects.equals(node.getSecret(), identity(session).credential())) return false;
+                Protocols desired = new Protocols(node.getHttp(), node.getTls(), node.getSocks());
+                if (!desired.equals(sync.applied)) {
+                    sync.applied = null;
+                    var result = sendCommand(session, id, Map.of("http", desired.http(), "tls", desired.tls(),
+                            "socks", desired.socks()), "SetProtocol");
+                    if (!"OK".equals(result.getMsg()) || session != nodeSessions.get(id)) {
+                        log.warn("节点 {} 未确认入站策略，剩余尝试次数 {}", id, sync.remaining);
+                        return false;
+                    }
+                    sync.applied = desired;
+                }
+                sync.remaining = 0;
+                return true;
+            } catch (RuntimeException failure) {
+                log.warn("节点 {} 入站策略同步失败", id, failure);
+                return false;
+            }
+        }
     }
 
     private UpdateWrapper<Node> forNode(AgentIdentity agent) {
@@ -150,6 +235,13 @@ public class WebSocketServer extends TextWebSocketHandler implements SubProtocol
                     metrics.put(field, value);
                 }
             }
+            try {
+                var monthly = traffic.record(agent, metrics, System.currentTimeMillis());
+                if (monthly != null) metrics.put("monthlyTraffic", monthly);
+            } catch (org.springframework.dao.DataAccessException | org.springframework.transaction.TransactionException |
+                    ArithmeticException failure) {
+                log.warn("节点 {} 月流量采样失败", agent.nodeId(), failure);
+            }
             broadcast(agent.nodeId(), "info", metrics);
         } catch (RuntimeException e) {
             log.warn("节点 {} 消息无效，已断开", agent.nodeId());
@@ -187,11 +279,22 @@ public class WebSocketServer extends TextWebSocketHandler implements SubProtocol
         }
     }
 
-    public static void disconnectNode(long id) {
-        WebSocketSession current = nodeSessions.get(id);
-        if (current != null) {
-            close(current);
+    public boolean revokeNode(long id) {
+        WebSocketSession previous;
+        synchronized (enrollment) {
+            if (!enrollment.revoke(id)) return false;
+            previous = nodeSessions.remove(id);
         }
+        if (previous != null) close(previous);
+        broadcast(id, "status", 0);
+        broadcast(id, "management", "revoked");
+        return true;
+    }
+
+    public void nodeDeleted(long id) {
+        WebSocketSession previous = nodeSessions.remove(id);
+        if (previous != null) close(previous);
+        broadcast(id, "deleted", true);
     }
 
     private static void close(WebSocketSession session) {
@@ -261,7 +364,10 @@ public class WebSocketServer extends TextWebSocketHandler implements SubProtocol
     }
 
     public static GostDto send_msg(Long nodeId, Object msg, String type) {
-        WebSocketSession session = nodeSessions.get(nodeId);
+        return sendCommand(nodeSessions.get(nodeId), nodeId, msg, type);
+    }
+
+    private static GostDto sendCommand(WebSocketSession session, Long nodeId, Object msg, String type) {
         if (session == null || !session.isOpen()) {
             return error("节点不在线");
         }

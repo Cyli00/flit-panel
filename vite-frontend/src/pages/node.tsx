@@ -5,9 +5,12 @@ import { Input } from "@heroui/input";
 import { Textarea } from "@heroui/input";
 import { Modal, ModalContent, ModalHeader, ModalBody, ModalFooter } from "@heroui/modal";
 import { Chip } from "@heroui/chip";
+import { Select, SelectItem } from "@heroui/select";
 import { Switch } from "@heroui/switch";
 import { Spinner } from "@heroui/spinner";
 import { Alert } from "@heroui/alert";
+import { Divider } from "@heroui/divider";
+import { DeleteIcon, EditIcon } from "@/components/icons";
 import { Progress } from "@heroui/progress";
 import toast from 'react-hot-toast';
 import { panelBase } from '@/api/network';
@@ -23,7 +26,15 @@ import {
   getNodeInstallCommand
 } from "@/api";
 
+interface MonthlyTraffic {
+  uploaded: number;
+  downloaded: number;
+  resetDay: number;
+  nextReset: number;
+}
+
 interface Node {
+  monthlyTraffic?: MonthlyTraffic;
   portRange?: string;
   id: number;
   name: string;
@@ -32,10 +43,12 @@ interface Node {
   portSta: number;
   portEnd: number;
   version?: string;
-  management?: 'mtls' | 'legacy' | 'unbound' | 'revoked';
-  http?: number; // 0 关 1 开
-  tls?: number;  // 0 关 1 开
-  socks?: number; // 0 关 1 开
+  updatedTime?: number;
+  inUse: boolean;
+  management: 'mtls' | 'legacy' | 'unbound' | 'revoked';
+  http?: number;
+  tls?: number;
+  socks?: number;
   status: number; // 1: 在线, 0: 离线
   connectionStatus: 'online' | 'offline';
   systemInfo?: {
@@ -51,6 +64,8 @@ interface Node {
 }
 
 interface NodeForm {
+  trafficResetDay: number;
+  updatedTime?: number;
   portRange?: string;
   id: number | null;
   name: string;
@@ -58,9 +73,23 @@ interface NodeForm {
   serverIp: string;
   portSta: number;
   portEnd: number;
-  http: number; // 0 关 1 开
-  tls: number;  // 0 关 1 开
-  socks: number; // 0 关 1 开
+  http: number;
+  tls: number;
+  socks: number;
+}
+
+const hasIdentity = (node: Node) => node.management === 'mtls' || node.management === 'legacy';
+const installLabel = { unbound: '安装', revoked: '重新接入', mtls: '重新接入', legacy: '安全迁移' };
+
+function NodeStatus({ node }: { node: Node }) {
+  const online = node.connectionStatus === 'online';
+  const state = node.management === 'revoked' ? '已吊销'
+    : node.management === 'unbound' ? '待接入' : online ? '在线' : '离线';
+  return (
+    <Chip size="sm" variant="flat" color={hasIdentity(node) ? (online ? 'success' : 'danger') : 'default'}>
+      {state}
+    </Chip>
+  );
 }
 
 export default function NodePage() {
@@ -70,13 +99,13 @@ export default function NodePage() {
   const [dialogTitle, setDialogTitle] = useState('');
   const [isEdit, setIsEdit] = useState(false);
   const [submitLoading, setSubmitLoading] = useState(false);
-  const [deleteModalOpen, setDeleteModalOpen] = useState(false);
-  const [deleteLoading, setDeleteLoading] = useState(false);
-  const [nodeToDelete, setNodeToDelete] = useState<Node | null>(null);
-  const [protocolDisabled, setProtocolDisabled] = useState(false);
-  const [protocolDisabledReason, setProtocolDisabledReason] = useState('');
+  const [action, setAction] = useState<{ kind: 'delete' | 'revoke'; node: Node } | null>(null);
+  const [processing, setProcessing] = useState(false);
+  const revoking = action?.kind === 'revoke';
+  const blocked = action?.kind === 'delete' && action.node.inUse;
   const [form, setForm] = useState<NodeForm>({
     id: null,
+    trafficResetDay: 1,
     name: '',
     ipString: '',
     serverIp: '',
@@ -90,14 +119,13 @@ export default function NodePage() {
   
   // 安装命令相关状态
   const [installation, setInstallation] = useState<{
+    id: number;
     name: string;
     command: string;
     fingerprint: string;
     local: boolean;
   } | null>(null);
-  const [revokeTarget, setRevokeTarget] = useState<Node | null>(null);
-  const [revoking, setRevoking] = useState(false);
-  
+
   const websocketRef = useRef<WebSocket | null>(null);
   const socketGeneration = useRef(0);
   const reconnectTimerRef = useRef<NodeJS.Timeout | null>(null);
@@ -112,6 +140,31 @@ export default function NodePage() {
       closeWebSocket();
     };
   }, []);
+
+  const nextReset = nodeList.reduce((earliest, node) => {
+    const totals = node.monthlyTraffic;
+    if (!totals || (!totals.uploaded && !totals.downloaded)) return earliest;
+    return Math.min(earliest, totals.nextReset);
+  }, Infinity);
+
+  useEffect(() => {
+    if (!Number.isFinite(nextReset)) return;
+    let timer: number;
+    const reset = () => {
+      const now = Date.now();
+      if (now < nextReset) {
+        timer = window.setTimeout(reset, Math.min(nextReset - now, 2_147_483_647));
+        return;
+      }
+      setNodeList(nodes => nodes.map(node => {
+        const totals = node.monthlyTraffic;
+        if (!totals || totals.nextReset > now) return node;
+        return { ...node, monthlyTraffic: { ...totals, uploaded: 0, downloaded: 0 } };
+      }));
+    };
+    reset();
+    return () => window.clearTimeout(timer);
+  }, [nextReset]);
 
   // 加载节点列表
   const loadNodes = async () => {
@@ -192,8 +245,20 @@ export default function NodePage() {
   const handleWebSocketMessage = (data: any) => {
     const { id, type, data: messageData } = data;
     
-    if (type === 'management') {
-      setNodeList(prev => prev.map(node => node.id == id ? { ...node, management: messageData } : node));
+    if (type === 'deleted' || type === 'management') {
+      setInstallation(prev => prev?.id == id ? null : prev);
+      setAction(prev => prev?.node.id == id ? null : prev);
+      if (type === 'deleted') {
+        setNodeList(prev => prev.filter(node => node.id != id));
+        return;
+      }
+      setNodeList(prev => prev.map(node => {
+        if (node.id != id) return node;
+        if (messageData === 'revoked') {
+          return { ...node, management: 'revoked', status: 0, connectionStatus: 'offline', systemInfo: null };
+        }
+        return { ...node, management: messageData };
+      }));
     } else if (type === 'status') {
       setNodeList(prev => prev.map(node => {
         if (node.id == id) {
@@ -249,6 +314,7 @@ export default function NodePage() {
             return {
               ...node,
               connectionStatus: 'online',
+              monthlyTraffic: systemInfo.monthlyTraffic ?? node.monthlyTraffic,
               systemInfo: {
                 cpuUsage: parseFloat(systemInfo.cpu_usage) || 0,
                 memoryUsage: parseFloat(systemInfo.memory_usage) || 0,
@@ -345,8 +411,8 @@ export default function NodePage() {
     if (bytes === 0) return '0 B';
     
     const k = 1024;
-    const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
+    const sizes = ['B', 'KB', 'MB', 'GB', 'TB', 'PB', 'EB'];
+    const i = Math.min(sizes.length - 1, Math.floor(Math.log(bytes) / Math.log(k)));
     
     return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
   };
@@ -438,8 +504,6 @@ export default function NodePage() {
     setIsEdit(false);
     setDialogVisible(true);
     resetForm();
-    setProtocolDisabled(true);
-    setProtocolDisabledReason('节点未在线，等待节点上线后再设置');
   };
 
   // 编辑节点
@@ -448,46 +512,36 @@ export default function NodePage() {
     setIsEdit(true);
     setForm({
       id: node.id,
+      updatedTime: node.updatedTime,
+      trafficResetDay: node.monthlyTraffic?.resetDay ?? 1,
       name: node.name,
       ipString: node.ip ? node.ip.split(',').map(ip => ip.trim()).join('\n') : '',
       serverIp: node.serverIp || '',
       portSta: node.portSta,
       portEnd: node.portEnd,
       portRange: node.portRange === `${node.portSta}-${node.portEnd}` ? "" : node.portRange ?? "",
-      http: typeof node.http === 'number' ? node.http : 1,
-      tls: typeof node.tls === 'number' ? node.tls : 1,
-      socks: typeof node.socks === 'number' ? node.socks : 1
+      http: node.http ?? 0,
+      tls: node.tls ?? 0,
+      socks: node.socks ?? 0
     });
-    const offline = node.connectionStatus !== 'online';
-    setProtocolDisabled(offline);
-    setProtocolDisabledReason(offline ? '节点未在线，等待节点上线后再设置' : '');
     setDialogVisible(true);
   };
 
-  // 删除节点
-  const handleDelete = (node: Node) => {
-    setNodeToDelete(node);
-    setDeleteModalOpen(true);
-  };
-
-  const confirmDelete = async () => {
-    if (!nodeToDelete) return;
-    
-    setDeleteLoading(true);
+  const confirmAction = async () => {
+    if (!action || processing || blocked) return;
+    setProcessing(true);
     try {
-      const res = await deleteNode(nodeToDelete.id);
-      if (res.code === 0) {
-        toast.success('删除成功');
-        setNodeList(prev => prev.filter(n => n.id !== nodeToDelete.id));
-        setDeleteModalOpen(false);
-        setNodeToDelete(null);
+      const request = revoking ? revokeNodeIdentity : deleteNode;
+      const result = await request(action.node.id);
+      if (result.code === 0) {
+        toast.success(revoking ? '已吊销接入凭据，节点配置已保留' : '节点已删除');
       } else {
-        toast.error(res.msg || '删除失败');
+        toast.error(result.msg || '操作失败，请刷新后重试');
       }
-    } catch (error) {
-      toast.error('网络错误，请重试');
+      setAction(null);
+      await loadNodes();
     } finally {
-      setDeleteLoading(false);
+      setProcessing(false);
     }
   };
 
@@ -502,6 +556,7 @@ export default function NodePage() {
       if (res.code === 0 && res.data && 'caFingerprint' in res && typeof res.caFingerprint === 'string' &&
           /^[0-9a-f]{64}$/.test(res.caFingerprint) && 'localScript' in res && typeof res.localScript === 'boolean') {
         setInstallation({
+          id: node.id,
           name: node.name,
           command: res.data,
           fingerprint: res.caFingerprint,
@@ -523,25 +578,6 @@ export default function NodePage() {
     setInstallation(null);
   };
 
-  const revoke = async () => {
-    if (!revokeTarget || revoking) return;
-    setRevoking(true);
-    try {
-      const result = await revokeNodeIdentity(revokeTarget.id);
-      if (result.code !== 0) {
-        toast.error(result.msg || '吊销失败');
-        return;
-      }
-      toast.success('已吊销管理凭据');
-      setRevokeTarget(null);
-      await loadNodes();
-    } catch {
-      toast.error('网络错误，请重试');
-    } finally {
-      setRevoking(false);
-    }
-  };
-
   const handleManualCopy = async () => {
     if (!installation) return;
     try {
@@ -555,59 +591,26 @@ export default function NodePage() {
 
   // 提交表单
   const handleSubmit = async () => {
-    if (!validateForm()) return;
+    if (submitLoading || !validateForm()) return;
     
     setSubmitLoading(true);
     
     try {
-      const ipString = form.ipString
+      const { id, updatedTime, ipString, ...settings } = form;
+      const ip = ipString
         .split('\n')
         .map(ip => ip.trim())
         .filter(ip => ip)
         .join(',');
         
-      const submitData = {
-        ...form,
-        ip: ipString
-      };
-      delete (submitData as any).ipString;
-      
-      const apiCall = isEdit ? updateNode : createNode;
-      const data = isEdit ? submitData : { 
-        name: form.name, 
-        ip: ipString,
-        serverIp: form.serverIp,
-        portSta: form.portSta,
-        portEnd: form.portEnd,
-        portRange: form.portRange,
-        http: form.http,
-        tls: form.tls,
-        socks: form.socks
-      };
-      
-      const res = await apiCall(data);
+      const data = { ...settings, ip };
+      const res = isEdit
+        ? await updateNode({ ...data, id, updatedTime })
+        : await createNode(data);
       if (res.code === 0) {
-        toast.success(isEdit ? '更新成功' : '创建成功');
+        toast.success(typeof res.data === 'string' ? res.data : '已保存');
         setDialogVisible(false);
-        
-        if (isEdit) {
-          setNodeList(prev => prev.map(n => 
-            n.id === form.id ? {
-              ...n,
-              name: form.name,
-              ip: ipString,
-              serverIp: form.serverIp,
-              portSta: form.portSta,
-              portEnd: form.portEnd,
-              portRange: form.portRange,
-              http: form.http,
-              tls: form.tls,
-              socks: form.socks
-            } : n
-          ));
-        } else {
-          loadNodes();
-        }
+        await loadNodes();
       } else {
         toast.error(res.msg || (isEdit ? '更新失败' : '创建失败'));
       }
@@ -622,6 +625,7 @@ export default function NodePage() {
   const resetForm = () => {
     setForm({
       id: null,
+      trafficResetDay: 1,
       name: '',
       ipString: '',
       serverIp: '',
@@ -691,16 +695,7 @@ export default function NodePage() {
                       <h3 className="font-semibold text-foreground truncate text-sm">{node.name}</h3>
                       <p className="text-xs text-default-500 truncate">{node.serverIp}</p>
                     </div>
-                    <div className="flex items-center gap-1.5 ml-2">
-                      <Chip 
-                        color={node.connectionStatus === 'online' ? 'success' : 'danger'} 
-                        variant="flat" 
-                        size="sm"
-                        className="text-xs"
-                      >
-                        {node.connectionStatus === 'online' ? '在线' : '离线'}
-                      </Chip>
-                    </div>
+                    <NodeStatus node={node} />
                   </div>
                 </CardHeader>
 
@@ -724,14 +719,13 @@ export default function NodePage() {
                       </div>
                     </div>
                     <div className="flex justify-between text-sm">
-                      <span className="text-default-600">端口</span>
-                      <span className="text-xs break-all">{node.portRange || `${node.portSta}-${node.portEnd}`}</span>
+                      <span className="shrink-0 text-default-600">端口</span>
+                      <span className="ml-2 break-all text-right text-xs">{node.portRange || `${node.portSta}-${node.portEnd}`}</span>
                     </div>
                     <div className="flex justify-between text-sm">
-                      <span className="text-default-600">版本</span>
+                      <span className="text-default-600">接入方式</span>
                       <span className="text-xs">
-                        {node.management === 'mtls' ? 'mTLS' : node.management === 'legacy' ? '旧协议' :
-                          node.management === 'revoked' ? '已吊销' : '待接入'} · {node.version || '未知'}
+                        {hasIdentity(node) ? [node.management === 'mtls' ? 'mTLS' : '旧协议', node.version].filter(Boolean).join(' · ') : '-'}
                       </span>
                     </div>
                     <div className="flex justify-between text-sm">
@@ -811,67 +805,52 @@ export default function NodePage() {
                       </div>
                     </div>
 
-                    {/* 流量统计 */}
-                    <div className="grid grid-cols-2 gap-2 text-xs">
-                      <div className="text-center p-2 bg-primary-50 dark:bg-primary-100/20 rounded border border-primary-200 dark:border-primary-300/20">
-                        <div className="text-primary-600 dark:text-primary-400 mb-0.5">↑ 上行流量</div>
-                        <div className="font-mono text-primary-700 dark:text-primary-300">
-                          {node.connectionStatus === 'online' && node.systemInfo 
-                            ? formatTraffic(node.systemInfo.uploadTraffic) 
-                            : '-'
-                          }
-                        </div>
+                    <div className="border-t border-divider pt-2">
+                      <div className="mb-2 flex items-center justify-between text-xs">
+                        <span className="font-medium text-foreground">月流量</span>
+                        <span className="text-default-500">每月 {node.monthlyTraffic?.resetDay ?? 1} 日重置</span>
                       </div>
-                      <div className="text-center p-2 bg-success-50 dark:bg-success-100/20 rounded border border-success-200 dark:border-success-300/20">
-                        <div className="text-success-600 dark:text-success-400 mb-0.5">↓ 下行流量</div>
-                        <div className="font-mono text-success-700 dark:text-success-300">
-                          {node.connectionStatus === 'online' && node.systemInfo 
-                            ? formatTraffic(node.systemInfo.downloadTraffic) 
-                            : '-'
-                          }
+                      <div className="grid grid-cols-2 gap-2 text-center text-xs">
+                        <div className="rounded bg-primary-50 p-2 dark:bg-primary-100/20">
+                          <div className="mb-0.5 text-primary-600 dark:text-primary-400">↑ 上行</div>
+                          <div className="font-mono">{formatTraffic(node.monthlyTraffic?.uploaded ?? 0)}</div>
+                        </div>
+                        <div className="rounded bg-success-50 p-2 dark:bg-success-100/20">
+                          <div className="mb-0.5 text-success-600 dark:text-success-400">↓ 下行</div>
+                          <div className="font-mono">{formatTraffic(node.monthlyTraffic?.downloaded ?? 0)}</div>
                         </div>
                       </div>
                     </div>
                   </div>
 
-                  {/* 操作按钮 */}
-                  <div className="space-y-1.5">
-                    <div className="flex gap-1.5">
-                      <Button
-                        size="sm"
-                        variant="flat"
-                        color="success"
-                        onPress={() => handleCopyInstallCommand(node)}
-                        isLoading={node.copyLoading}
-                        className="flex-1 min-h-8"
-                      >
-                        {node.management === 'legacy' ? '安全迁移' : node.management === 'mtls' ? '重新接入' : '安装'}
+                  <div className="mt-auto grid grid-cols-[1fr_1.28fr_1fr] gap-1.5">
+                    <Button size="sm" variant="flat" color="primary" className="min-w-0 gap-1 px-1"
+                      startContent={<EditIcon className="h-3 w-3" />} onPress={() => handleEdit(node)}>
+                      编辑
+                    </Button>
+                    <Button size="sm" variant="flat" color="success" className="min-w-0 gap-1 px-1"
+                      isLoading={node.copyLoading}
+                      startContent={
+                        <svg aria-hidden="true" className="h-3 w-3 shrink-0" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M10 2v10m-4-4 4 4 4-4M3 13v4h14v-4" />
+                        </svg>
+                      }
+                      onPress={() => handleCopyInstallCommand(node)}>
+                      {installLabel[node.management]}
+                    </Button>
+                    {hasIdentity(node) ? (
+                      <Button size="sm" variant="flat" color="warning" className="min-w-0 gap-1 px-1"
+                        startContent={<svg aria-hidden="true" className="h-3 w-3" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="10" cy="10" r="8"/><path d="M4 4l12 12"/></svg>}
+                        onPress={() => setAction({ kind: 'revoke', node })}>
+                        吊销
                       </Button>
-                      {node.management === 'mtls' && (
-                        <Button size="sm" variant="light" color="danger" className="min-w-0"
-                          onPress={() => setRevokeTarget(node)}>
-                          吊销
-                        </Button>
-                      )}
-                      <Button
-                        size="sm"
-                        variant="flat"
-                        color="primary"
-                        onPress={() => handleEdit(node)}
-                        className="flex-1 min-h-8"
-                      >
-                        编辑
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="flat"
-                        color="danger"
-                        onPress={() => handleDelete(node)}
-                        className="flex-1 min-h-8"
-                      >
+                    ) : (
+                      <Button size="sm" variant="flat" color="danger" className="min-w-0 gap-1 px-1"
+                        startContent={<DeleteIcon className="h-3 w-3" />}
+                        onPress={() => setAction({ kind: 'delete', node })}>
                         删除
                       </Button>
-                    </div>
+                    )}
                   </div>
                 </CardBody>
               </Card>
@@ -889,7 +868,7 @@ export default function NodePage() {
           placement="center"
         >
           <ModalContent>
-            <ModalHeader>{dialogTitle}</ModalHeader>
+            <ModalHeader className="text-xl font-bold">{dialogTitle}</ModalHeader>
             <ModalBody>
               <div className="space-y-4">
                 <Input
@@ -925,6 +904,8 @@ export default function NodePage() {
                   description="支持多个IP，每行一个地址"
                 />
 
+                <Divider />
+                <h3 className="text-lg font-semibold">端口配置</h3>
                 <div className="grid grid-cols-2 gap-4">
                   <Input
                     label="起始端口"
@@ -957,94 +938,58 @@ export default function NodePage() {
                   description="填写后覆盖起止端口，留空使用连续范围"
                   maxLength={1024} value={form.portRange ?? ""}
                   onValueChange={portRange => setForm(prev => ({ ...prev, portRange }))} />
-                <div className="mt-1">
-                  <div className="text-sm font-medium text-default-700">屏蔽协议</div>
-                  <div className="text-xs text-default-500 mb-2">开启开关以屏蔽对应协议</div>
-                  {protocolDisabled && (
-                    <Alert
-                      color="warning"
-                      variant="flat"
-                      description={protocolDisabledReason || '等待节点上线后再设置'}
-                      className="mb-2"
-                    />
-                  )}
-                  <div className={`grid grid-cols-1 sm:grid-cols-3 gap-3 bg-default-50 dark:bg-default-100 p-3 rounded-md border border-default-200 dark:border-default-100/30 ${protocolDisabled ? 'opacity-70' : ''}`}>
-                    {/* HTTP tile */}
-                    <div className="px-3 py-3 rounded-lg bg-white dark:bg-default-50 border border-default-200 dark:border-default-100/30 hover:border-primary-200 transition-colors">
-                      <div className="flex items-center gap-2 mb-2">
-                        <svg className="w-4 h-4 text-default-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M2 10h20"/></svg>
-                        <div className="text-sm font-medium text-default-700">HTTP</div>
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <div className="text-xs text-default-500">禁用/启用</div>
-                        <Switch
-                          size="sm"
-                          isSelected={form.http === 1}
-                          isDisabled={protocolDisabled}
-                          onValueChange={(v) => setForm(prev => ({ ...prev, http: v ? 1 : 0 }))}
-                        />
-                      </div>
-                      <div className="mt-1 text-xs text-default-400">{form.http === 1 ? '已开启' : '已关闭'}</div>
-                    </div>
-
-                    {/* TLS tile */}
-                    <div className="px-3 py-3 rounded-lg bg-white dark:bg-default-50 border border-default-200 dark:border-default-100/30 hover:border-primary-200 transition-colors">
-                      <div className="flex items-center gap-2 mb-2">
-                        <svg className="w-4 h-4 text-default-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M6 10V7a6 6 0 1 1 12 0v3"/><rect x="4" y="10" width="16" height="10" rx="2"/></svg>
-                        <div className="text-sm font-medium text-default-700">TLS</div>
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <div className="text-xs text-default-500">禁用/启用</div>
-                        <Switch
-                          size="sm"
-                          isSelected={form.tls === 1}
-                          isDisabled={protocolDisabled}
-                          onValueChange={(v) => setForm(prev => ({ ...prev, tls: v ? 1 : 0 }))}
-                        />
-                      </div>
-                      <div className="mt-1 text-xs text-default-400">{form.tls === 1 ? '已开启' : '已关闭'}</div>
-                    </div>
-
-                    {/* SOCKS tile */}
-                    <div className="px-3 py-3 rounded-lg bg-white dark:bg-default-50 border border-default-200 dark:border-default-100/30 hover:border-primary-200 transition-colors">
-                      <div className="flex items-center gap-2 mb-2">
-                        <svg className="w-4 h-4 text-default-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                        <div className="text-sm font-medium text-default-700">SOCKS</div>
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <div className="text-xs text-default-500">禁用/启用</div>
-                        <Switch
-                          size="sm"
-                          isSelected={form.socks === 1}
-                          isDisabled={protocolDisabled}
-                          onValueChange={(v) => setForm(prev => ({ ...prev, socks: v ? 1 : 0 }))}
-                        />
-                      </div>
-                      <div className="mt-1 text-xs text-default-400">{form.socks === 1 ? '已开启' : '已关闭'}</div>
-                    </div>
+                <Divider />
+                <h3 className="text-lg font-semibold">流量与入站</h3>
+                <Select
+                  label="月流量重置日"
+                  variant="bordered"
+                  disallowEmptySelection
+                  selectedKeys={[String(form.trafficResetDay)]}
+                  onSelectionChange={keys => {
+                    const day = Number(Array.from(keys)[0]);
+                    if (day >= 1 && day <= 31) setForm(prev => ({ ...prev, trafficResetDay: day }));
+                  }}
+                  description="北京时间 00:00 重置，短月取月末。修改日期保留当前用量。"
+                >
+                  {Array.from({ length: 31 }, (_, i) => (
+                    <SelectItem key={String(i + 1)}>{`每月 ${i + 1} 日`}</SelectItem>
+                  ))}
+                </Select>
+                <fieldset className="space-y-2">
+                  <legend className="text-sm font-medium">TCP 入站协议</legend>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    {(['http', 'tls', 'socks'] as const).map(key => {
+                      const allowed = form[key] === 0;
+                      return (
+                        <div key={key} className="flex items-center justify-between gap-2 rounded-lg border border-divider px-3 py-2 sm:flex-col sm:items-start sm:py-3">
+                          <span className="text-sm font-medium">{key.toUpperCase()}</span>
+                          <Switch
+                            size="sm"
+                            color="success"
+                            aria-label={key.toUpperCase() + ' 允许入站'}
+                            isSelected={allowed}
+                            isDisabled={submitLoading}
+                            onValueChange={value => setForm(prev => ({ ...prev, [key]: value ? 0 : 1 }))}
+                            classNames={{ base: "flex-row-reverse gap-2", label: "text-xs" }}
+                          >
+                            {allowed ? '允许入站' : '禁止入站'}
+                          </Switch>
+                        </div>
+                      );
+                    })}
                   </div>
-                </div>
-
-
-
-                <Alert
-                        color="danger"
-                        variant="flat"
-                        description="请不要在出口节点执行屏蔽协议，否则可能影响转发；屏蔽协议仅需在入口节点执行。"
-                        className="mt-3"
-                      />
-                
-                <Alert
-                        color="primary"
-                        variant="flat"
-                        description="服务器ip是你要添加的服务器的ip地址，不是面板的ip地址。入口ip是用于展示在转发页面，面向用户的访问地址。实在理解不到说明你没这个需求，都填节点的服务器ip就行！"
-                        className="mt-4"
-                      />
+                  <p className="text-xs text-default-500">
+                    仅影响新连接，离线设置将在下次接入时同步。
+                  </p>
+                  {(form.http || form.tls || form.socks) ? (
+                    <Alert color="warning" variant="flat" description="建议仅在入口节点限制协议，限制出口节点可能影响转发。" />
+                  ) : null}
+                </fieldset>
               </div>
             </ModalBody>
             <ModalFooter>
               <Button
-                variant="flat"
+                variant="light"
                 onPress={() => setDialogVisible(false)}
               >
                 取消
@@ -1060,97 +1005,97 @@ export default function NodePage() {
           </ModalContent>
         </Modal>
 
-        {/* 删除确认模态框 */}
-        <Modal 
-          isOpen={deleteModalOpen}
-          onOpenChange={setDeleteModalOpen}
-          size="2xl"
-        scrollBehavior="outside"
-        backdrop="blur"
-        placement="center"
+        <Modal
+          isOpen={!!action}
+          onClose={() => { if (!processing) setAction(null); }}
+          isDismissable={!processing}
+          isKeyboardDismissDisabled={processing}
+          hideCloseButton={processing}
+          size="lg"
+          backdrop="blur"
+          placement="center"
+          scrollBehavior="inside"
         >
           <ModalContent>
-            {(onClose) => (
-              <>
-                <ModalHeader className="flex flex-col gap-1">
-                  <h2 className="text-xl font-bold">确认删除</h2>
-                </ModalHeader>
-                <ModalBody>
-                  <p>确定要删除节点 <strong>"{nodeToDelete?.name}"</strong> 吗？</p>
-                  <p className="text-small text-default-500">此操作不可恢复，请谨慎操作。</p>
-                </ModalBody>
-                <ModalFooter>
-                  <Button variant="light" onPress={onClose}>
-                    取消
-                  </Button>
-                  <Button 
-                    color="danger" 
-                    onPress={confirmDelete}
-                    isLoading={deleteLoading}
-                  >
-                    {deleteLoading ? '删除中...' : '确认删除'}
-                  </Button>
-                </ModalFooter>
-              </>
-            )}
-          </ModalContent>
-        </Modal>
-
-        <Modal isOpen={!!revokeTarget} onClose={() => setRevokeTarget(null)}>
-          <ModalContent>
-            <ModalHeader>吊销管理凭据</ModalHeader>
-            <ModalBody>
-              <p>将断开 <strong>{revokeTarget?.name}</strong> 与面板的连接，并作废安装邀请。已有转发仍可能运行，重新管理需在节点执行新的安装命令。</p>
+            <ModalHeader className="text-xl font-bold">
+              {revoking ? '吊销接入凭据' : blocked ? '节点仍在使用' : '删除节点'}
+            </ModalHeader>
+            <ModalBody className="gap-3">
+              {action && (
+                <div className="flex items-center justify-between gap-3 rounded-lg bg-default-100 p-3">
+                  <div className="min-w-0">
+                    <div className="break-all text-sm font-semibold">{action.node.name}</div>
+                    <div className="break-all font-mono text-xs text-default-500">{action.node.serverIp}</div>
+                  </div>
+                  <NodeStatus node={action.node} />
+                </div>
+              )}
+              {revoking ? (
+                <>
+                  <p className="text-sm">断开管理连接，作废当前凭据和安装邀请。节点配置和月流量会保留。</p>
+                  <p className="text-sm text-default-500">之后可重新接入或删除节点。吊销不会卸载 Agent，已有转发可能继续运行。</p>
+                  {action?.node.inUse && <Alert variant="flat" color="warning" description="此节点仍被隧道引用。吊销可能影响链路，删除前需先解除引用。" />}
+                </>
+              ) : blocked ? (
+                <p className="text-sm">请先在隧道管理中移除引用该节点的隧道，再删除节点。</p>
+              ) : (
+                <p className="text-sm">节点配置和月流量将永久删除，未使用的安装邀请也会失效。此操作不会卸载服务器上的 Agent。</p>
+              )}
             </ModalBody>
             <ModalFooter>
-              <Button variant="light" onPress={() => setRevokeTarget(null)}>取消</Button>
-              <Button color="danger" isLoading={revoking} onPress={revoke}>确认吊销</Button>
+              <Button variant="light" isDisabled={processing} onPress={() => setAction(null)}>{blocked ? '关闭' : '取消'}</Button>
+              {!blocked && (
+                <Button color={revoking ? 'warning' : 'danger'} isLoading={processing} onPress={confirmAction}>
+                  {revoking ? '确认吊销' : '确认删除'}
+                </Button>
+              )}
             </ModalFooter>
           </ModalContent>
         </Modal>
+
         <Modal 
           isOpen={installation !== null}
           onClose={closeInstall}
           size="2xl"
-        scrollBehavior="outside"
-        backdrop="blur"
-        placement="center"
+          scrollBehavior="outside"
+          backdrop="blur"
+          placement="center"
         >
           <ModalContent>
-            <ModalHeader>安全接入 · {installation?.name}</ModalHeader>
-            <ModalBody>
-              <div className="space-y-4">
-                <p className="text-sm text-default-600">
-                  在对应主机上用 root 执行。命令 10 分钟内有效，仅供本节点使用，请勿分享。
-                </p>
-                <div className="text-sm">
-                  <span>首次安装请与面板启动日志中的 CA SHA-256 核对</span>
-                  <code className="block break-all text-xs mt-1 select-all">{installation?.fingerprint}</code>
-                </div>
-                {installation?.local && (
-                  <p className="text-sm text-warning-700">开发版本需要在已核验的 install.sh 所在目录执行。</p>
-                )}
-                <div className="relative">
-                  <Textarea
-                    aria-label="节点安装命令"
-                    value={installation?.command ?? ''}
-                    readOnly
-                    variant="bordered"
-                    minRows={4}
-                    maxRows={6}
-                    classNames={{
-                      input: "font-mono text-sm"
-                    }}
-                  />
-                </div>
-                <div className="text-xs text-default-500">
-                  脚本保留端口和隧道，切换时连接可能中断。确认当前节点在线后再迁移另一端。两端均完成后，在隧道页启用双向验证。
-                </div>
+            <ModalHeader className="flex flex-col gap-1">
+              <h2 className="text-xl font-bold">安全接入</h2>
+              <p className="break-all text-sm font-normal text-default-500">{installation?.name}</p>
+            </ModalHeader>
+            <ModalBody className="gap-4">
+              <div className="flex items-center justify-between gap-3">
+                <h3 className="text-sm font-semibold">节点安装命令</h3>
+                <Chip size="sm" color="warning" variant="flat">10 分钟内有效</Chip>
+              </div>
+              <Textarea
+                aria-label="节点安装命令"
+                value={installation?.command ?? ''}
+                isReadOnly
+                variant="bordered"
+                minRows={4}
+                maxRows={5}
+                classNames={{ input: "font-mono text-xs break-all" }}
+                description="在对应节点用 root 执行，请勿分享命令。"
+              />
+              {installation?.local ? (
+                <Alert variant="flat" color="warning" description="请先将已核验的 install.sh 放在节点当前目录。" />
+              ) : (
+                <p className="text-sm text-default-600">自动下载并校验安装脚本和 Agent。重新接入时会保留隧道和端口，现有连接可能中断。</p>
+              )}
+              <Divider />
+              <div className="space-y-2">
+                <h3 className="text-sm font-semibold">CA 指纹（SHA-256）</h3>
+                <code className="block select-all break-all rounded-lg bg-default-100 p-3 text-xs">{installation?.fingerprint}</code>
+                <p className="text-xs text-default-500">首次安装前，请与面板启动日志中的指纹核对。</p>
               </div>
             </ModalBody>
             <ModalFooter>
               <Button
-                variant="flat"
+                variant="light"
                 onPress={closeInstall}
               >
                 关闭

@@ -26,6 +26,23 @@ public class Node extends BaseEntity {
     @TableField(exist = false)
     private String management;
 
+    @TableField(exist = false)
+    private boolean inUse;
+
+    public String managementState() {
+        if (secret.startsWith("mtls:")) return "mtls";
+        if (secret.startsWith("unbound:")) return "unbound";
+        if (secret.startsWith("revoked:")) return "revoked";
+        return "legacy";
+    }
+
+    public boolean requiresRevocation() {
+        return switch (managementState()) {
+            case "unbound", "revoked" -> false;
+            default -> true;
+        };
+    }
+
     private String ip;
 
     private String serverIp;
@@ -43,5 +60,10 @@ public class Node extends BaseEntity {
     private Integer tls;
 
     private Integer socks;
+
+    @TableField(exist = false)
+    private MonthlyTraffic monthlyTraffic;
+
+    public record MonthlyTraffic(int resetDay, long nextReset, long uploaded, long downloaded) {}
 
 }
