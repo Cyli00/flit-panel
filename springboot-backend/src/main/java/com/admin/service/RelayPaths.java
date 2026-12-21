@@ -20,6 +20,7 @@ public class RelayPaths {
     public static final String PATH = "flit-path";
     private final JdbcTemplate jdbc;
     private final NodeMapper nodes;
+    private final PaddingPolicies policies;
 
     public record Hop(List<Long> nodes, String strategy, Long paddingConfigId) {}
     public record Port(long nodeId, String ip, int port, int hop) {}
@@ -65,13 +66,21 @@ public class RelayPaths {
         if (tunnel.getType() != 2 || hops == null || hops.size() < 2 || hops.size() > 10)
             throw new RequestRejectedException("链路需要入口、出口和最多 8 组中转");
         Set<Long> seen = new HashSet<>();
-        for (Hop hop : hops) {
+        for (int i = 0; i < hops.size(); i++) {
+            Hop hop = hops.get(i);
             if (hop == null || hop.nodes == null || hop.nodes.isEmpty() || hop.nodes.size() > 8 ||
                     hop.strategy == null || !Set.of("fifo", "round", "rand").contains(hop.strategy))
                 throw new RequestRejectedException("每跳请选择 1 至 8 个节点和有效策略");
-            if (hop.paddingConfigId != null) throw new RequestRejectedException("不支持此传输策略");
+            if (hop.nodes.stream().anyMatch(Objects::isNull)) throw new RequestRejectedException("节点 ID 不能为空");
+            if (hop.paddingConfigId != null) {
+                if (i == 0) throw new RequestRejectedException("首个入口不接受节点间策略");
+                policies.current(hop.paddingConfigId);
+                if (!java.util.stream.Stream.concat(hop.nodes.stream(), hops.get(i-1).nodes.stream())
+                        .allMatch(com.admin.common.utils.WebSocketServer::supportsPadding))
+                    throw new RequestRejectedException("使用 ptls 的相邻两跳都需升级 Agent 并在线");
+            }
             for (Long id : hop.nodes) {
-                if (id == null || id < 1 || !seen.add(id) || seen.size() > 24)
+                if (id < 1 || !seen.add(id) || seen.size() > 24)
                     throw new RequestRejectedException("节点不能重复，整条路径最多 24 个节点");
                 if (!RelayUpgrade.ready(nodes.selectById(id)))
                     throw new RequestRejectedException("链上节点必须已安全接入并在线");
@@ -94,6 +103,7 @@ public class RelayPaths {
             Hop hop = hops.get(i);
             int role = i == 0 ? 1 : i == hops.size() - 1 ? 3 : 2;
             String protocol = i == 0 ? "tcp" : managed(tunnel) ? AgentPeers.PROTOCOL : tunnel.getProtocol();
+            if (hop.paddingConfigId != null) protocol = "ptls";
             for (int p = 0; p < hop.nodes.size(); p++)
                 jdbc.update("INSERT INTO chain_tunnel(tunnel_id,inx,position_in_group,chain_type,node_id,strategy,protocol,padding_config_id) VALUES(?,?,?,?,?,?,?,?)",
                         tunnel.getId(), i, p, role, hop.nodes.get(p), hop.strategy, protocol, hop.paddingConfigId);

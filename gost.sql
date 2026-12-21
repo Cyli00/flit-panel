@@ -345,10 +345,25 @@ CREATE TABLE IF NOT EXISTS forward_port (
   forward_id int NOT NULL,
   node_id int NOT NULL,
   port int NOT NULL,
+  padding_md5 char(32) DEFAULT NULL,
   PRIMARY KEY(node_id,port),
   KEY idx_forward_port(forward_id),
   FOREIGN KEY(forward_id) REFERENCES `forward`(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS padding_scheme_config (
+  id bigint NOT NULL AUTO_INCREMENT,
+  name varchar(100) NOT NULL,
+  mode varchar(16) NOT NULL,
+  rotate_interval_min int NOT NULL,
+  active_scheme text NOT NULL,
+  active_md5 char(32) NOT NULL,
+  pool_json mediumtext NOT NULL,
+  pool_index int NOT NULL,
+  updated_time bigint NOT NULL,
+  PRIMARY KEY(id),
+  UNIQUE KEY uk_padding_name(name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+ALTER TABLE chain_tunnel ADD CONSTRAINT fk_path_padding FOREIGN KEY(padding_config_id) REFERENCES padding_scheme_config(id);
 COMMIT;
 
 /*!40101 SET CHARACTER_SET_CLIENT=@OLD_CHARACTER_SET_CLIENT */;

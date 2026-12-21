@@ -30,6 +30,7 @@ import (
 	hop_parser "github.com/go-gost/x/config/parsing/hop"
 	logger_parser "github.com/go-gost/x/config/parsing/logger"
 	selector_parser "github.com/go-gost/x/config/parsing/selector"
+	"github.com/go-gost/x/internal/ptls"
 	tls_util "github.com/go-gost/x/internal/util/tls"
 	cache_limiter "github.com/go-gost/x/limiter/traffic/cache"
 	"github.com/go-gost/x/metadata"
@@ -82,12 +83,14 @@ func ParseService(cfg *config.ServiceConfig) (service.Service, error) {
 	}
 
 	transportType := cfg.Listener.Type
-	if transportType == agent.RelayProtocol {
-		tlsConfig, err = agent.RelayTLS(cfg.Name, true)
+	if transportType == agent.RelayProtocol || transportType == ptls.Protocol {
+		tlsConfig, err = agent.RelayTLS(cfg.Name, true, transportType == ptls.Protocol)
 		if err != nil {
 			return nil, err
 		}
-		transportType = "tls"
+		if transportType == agent.RelayProtocol {
+			transportType = "tls"
+		}
 	}
 	authers := auth_parser.List(cfg.Listener.Auther, cfg.Listener.Authers...)
 	if len(authers) == 0 {

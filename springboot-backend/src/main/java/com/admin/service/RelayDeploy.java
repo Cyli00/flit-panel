@@ -23,6 +23,12 @@ import java.util.function.Supplier;
 public class RelayDeploy {
     private final RelayPaths paths;
     private final NodeMapper nodes;
+    private final PaddingPolicies policies;
+
+    private Map<String,Object> transport(RelayPaths.Hop hop) {
+        if (hop.paddingConfigId() == null) return Map.of("type", "flit-tls");
+        return Map.of("type", "ptls", "metadata", Map.of("scheme", policies.current(hop.paddingConfigId()).text()));
+    }
 
     private record Step(long node, String action, Object body, String reverse, Object previous) {
         void invoke(boolean rollback) {
@@ -74,11 +80,14 @@ public class RelayDeploy {
 
     private Map<String,Object> chain(String name, RelayPaths.Hop next, Map<Long,Integer> ports, Map<Long,Node> members) {
         var targets = new ArrayList<Object>();
+        var dialer = transport(next);
+        Map<String,Object> connector = next.paddingConfigId() == null ? Map.of("type","relay")
+                : Map.of("type","relay","metadata",Map.of("nodelay",true,"connectTimeout","10s"));
         for (long id : next.nodes()) {
             String host = members.get(id).getServerIp();
             if (host.contains(":") && !host.startsWith("[")) host = "[" + host + "]";
             targets.add(Map.of("name", "node-" + name, "addr", host + ":" + ports.get(id),
-                    "connector", Map.of("type", "relay"), "dialer", Map.of("type", "flit-tls")));
+                    "connector", connector, "dialer", dialer));
         }
         return Map.of("name", name + "_chains", "hops", List.of(Map.of("name", "hop-" + name,
                 "selector", selector(next.strategy()), "nodes", targets)));
@@ -114,9 +123,11 @@ public class RelayDeploy {
                     JSONObject service = new JSONObject();
                     service.put("name", name + "_tls");
                     service.put("addr", ":" + ports.get(id));
-                    service.put("listener", Map.of("type", "flit-tls"));
+                    service.put("listener", transport(hops.get(i)));
                     var handler = new JSONObject();
                     handler.put("type", "relay");
+                    if (hops.get(i).paddingConfigId() != null)
+                        handler.put("metadata", Map.of("nodelay",true));
                     if (!exit) {
                         handler.put("chain", name + "_chains");
                         handler.put("retries", retries);
@@ -136,6 +147,8 @@ public class RelayDeploy {
     }
 
     public R create(Forward f, Tunnel t, String name, Integer limiter) {
+        var hops = paths.load(t.getId());
+        paths.validate(hops, t);
         return execute(plan(f, t, name, limiter, paths.ports(f.getId())), R::ok);
     }
 

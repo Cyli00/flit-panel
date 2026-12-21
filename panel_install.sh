@@ -127,7 +127,7 @@ stage_mysql84() {
     echo "已在 mysql84-deploy 生成配置，没有启停原服务。请确保使用了停写、排空后导出的最终备份"
     echo "核对 .env 和原 flit_agent_pki 卷，在原目录停止旧应用和旧库并保留所有数据卷"
     echo "新项目 $project 使用独立容器名和网络。请保留新 .env 的项目名，不要传入旧项目的 -p"
-    echo "到新目录执行 docker compose up -d --wait mysql，核对行数、流量及账号后再启动其余服务"
+    echo "到新目录执行 docker compose up -d --wait mysql，核对行数、流量及账号，确认已依次执行到 005 迁移后再启动其余服务"
     echo "恢复写入前可以停新库回到旧目录。恢复写入后需先对账和回放增量，不能直接切回"
 }
 
@@ -246,8 +246,8 @@ update_panel() {
     if ! grep -Eq 'springboot-backend:1\.4\.3|ghcr.io/cyli00/flit-panel/backend@sha256:' docker-compose.yml; then
         fail "仅支持从 1.4.3 或本仓库已发布版本更新。更早版本需先在隔离副本升级到 1.4.3"
     fi
-    compose exec -T mysql sh -ec 'export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"; exec mysql --protocol=SOCKET -NB -uroot "$MYSQL_DATABASE" -e "SELECT forward_id, transport, batch, input_bytes, output_bytes FROM flow_receipt LIMIT 0; SELECT user_id, revision, digest, password_version FROM subscription_key LIMIT 0; SELECT port_range FROM node LIMIT 0; SELECT padding_config_id FROM chain_tunnel LIMIT 0; SELECT port FROM forward_port LIMIT 0"' ||
-        fail "请先备份并依次执行发布包内的 001 至 004 迁移脚本，再重试更新"
+    compose exec -T mysql sh -ec 'export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"; exec mysql --protocol=SOCKET -NB -uroot "$MYSQL_DATABASE" -e "SELECT forward_id, transport, batch, input_bytes, output_bytes FROM flow_receipt LIMIT 0; SELECT user_id, revision, digest, password_version FROM subscription_key LIMIT 0; SELECT port_range FROM node LIMIT 0; SELECT padding_config_id FROM chain_tunnel LIMIT 0; SELECT port,padding_md5 FROM forward_port LIMIT 0; SELECT active_md5 FROM padding_scheme_config LIMIT 0"' ||
+        fail "请先备份并依次执行发布包内的 001 至 005 迁移脚本，再重试更新"
     prepare
     if cmp -s "$stage/compose.yml" docker-compose.yml; then
         compose up -d --wait --wait-timeout 180

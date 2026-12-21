@@ -45,6 +45,8 @@ public class WebSocketServer extends TextWebSocketHandler implements SubProtocol
     private NodeMapper nodes;
     @Resource
     private TokenAuthChecker tokenAuthChecker;
+    @Resource
+    private com.admin.service.PaddingPolicies padding;
     @Value("${ws-token-recheck-ms:30000}")
     private long recheckMs;
 
@@ -91,6 +93,7 @@ public class WebSocketServer extends TextWebSocketHandler implements SubProtocol
         }
         if (!agent.legacy()) {
             send(session, "{\"type\":\"ready\"}");
+            if (supportsPadding(agent.nodeId())) padding.reconnect(agent.nodeId());
         }
         broadcast(agent.nodeId(), "status", 1);
         broadcast(agent.nodeId(), "management", agent.legacy() ? "legacy" : "mtls");
@@ -250,6 +253,11 @@ public class WebSocketServer extends TextWebSocketHandler implements SubProtocol
         GostDto result = new GostDto();
         result.setMsg(message);
         return result;
+    }
+
+    public static boolean supportsPadding(Long nodeId) {
+        var session = nodeSessions.get(nodeId);
+        return session != null && session.isOpen() && Boolean.TRUE.equals(session.getAttributes().get("ptls"));
     }
 
     public static GostDto send_msg(Long nodeId, Object msg, String type) {

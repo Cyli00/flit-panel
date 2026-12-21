@@ -129,7 +129,7 @@ class PanelIT {
         if (!"flit_test".equals(jdbc.queryForObject("SELECT DATABASE()", String.class))) {
             throw new IllegalStateException("拒绝清空非测试库");
         }
-        for (String t : new String[]{"forward", "user_tunnel", "tunnel", "node", "speed_limit", "statistics_flow"}) {
+        for (String t : new String[]{"forward", "user_tunnel", "tunnel", "node", "speed_limit", "statistics_flow", "padding_scheme_config"}) {
             jdbc.update("DELETE FROM `" + t + "`");
         }
         jdbc.update("DELETE FROM `user` WHERE id <> 1");
@@ -1042,9 +1042,66 @@ class PanelIT {
         }
     }
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.admin.service.PaddingPolicies paddingPolicies;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.admin.agent.AgentPeers peers;
+
+    private int authorize(long from, long to, long forward, boolean padded) {
+        String key = jdbc.queryForObject("SELECT secret FROM node WHERE id=?",String.class,from);
+        String peer = jdbc.queryForObject("SELECT secret FROM node WHERE id=?",String.class,to);
+        var actor = new com.admin.agent.AgentIdentity(from,key,java.time.Instant.now().plusSeconds(60));
+        return peers.verify(JSON.toJSONString(Map.of("exit",false,"peer",peer.substring(5),"service",forward+"_1_0",
+                "padded",padded)), actor).getStatusCode().value();
+    }
+
     @Test
+    void paddingControlsRequireAdminAndPreserveValidRevision() throws Exception {
+        user("viewer",md5("Passw0rd!"),1,0);
+        String viewer = login("viewer","Passw0rd!");
+        assertEquals(403,post("/api/v1/padding/list",viewer,Map.of()).getIntValue("code"));
+        String token = adminToken();
+        assertEquals(0,post("/api/v1/padding/validate",token,Map.of("text","stop=1\n0=10-20")).getIntValue("code"));
+        var reply = post("/api/v1/padding/save",token,Map.of("name","auto","mode","random","minutes",1));
+        assertEquals(0,reply.getIntValue("code"),reply.getString("msg"));
+        var policy = reply.getJSONArray("data").getJSONObject(0);
+        long id = policy.getLongValue("id");
+        long revision = policy.getLongValue("revision");
+        for (String bad : java.util.List.of("stop=2\r\n0=1-2","stop=2\n00=1-2","stop=2\n0=1-2\n1=2-3,c,c,4-5",
+                "stop=2\n0=1-2\n2=1-2","stop=1\n0=3-2","stop=1\n0=1-2\n0=3-4")) {
+            var edit = Map.of("id",id,"revision",revision,"name","auto","mode","custom","minutes",0,"text",bad);
+            assertNotEquals(0,post("/api/v1/padding/save",token,edit).getIntValue("code"));
+        }
+        assertEquals(policy.getString("md5"),paddingPolicies.current(id).md5());
+        jdbc.update("UPDATE padding_scheme_config SET updated_time=updated_time-61000 WHERE id=?",id);
+        paddingPolicies.scheduled();
+        assertNotEquals(policy.getString("md5"),paddingPolicies.current(id).md5());
+        assertNotEquals(0,post("/api/v1/padding/rotate",token,Map.of("id",id,"revision",revision-61000)).getIntValue("code"));
+    }
+
+    private JSONObject rotate(String token, JSONObject policy) {
+        var reply = post("/api/v1/padding/rotate", token, Map.of("id", policy.getLong("id"), "revision", policy.getLong("revision")));
+        assertEquals(0, reply.getIntValue("code"), reply.getString("msg"));
+        JSONObject next = reply.getJSONArray("data").getJSONObject(0);
+        assertNotEquals(policy.getString("md5"), next.getString("md5"));
+        return next;
+    }
+
+    private void awaitPadding(java.nio.file.Path directory, String text) throws Exception {
+        for (int n = 0; n < 150; n++) {
+            String saved = java.nio.file.Files.readString(directory.resolve("gost.json"));
+            if (JSON.parseObject(saved).getJSONArray("services").getJSONObject(0).getJSONObject("listener")
+                    .getJSONObject("metadata").getString("scheme").equals(text)) return;
+            Thread.sleep(100);
+        }
+        fail("节点未持久化策略");
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
     @EnabledIfEnvironmentVariable(named = "FLIT_AGENT_BIN", matches = ".+")
-    void relayPath(@org.junit.jupiter.api.io.TempDir java.nio.file.Path temp) throws Exception {
+    void relayPath(boolean padded, @org.junit.jupiter.api.io.TempDir java.nio.file.Path temp) throws Exception {
         useTestAgentPort();
         var agents = new java.util.ArrayList<LiveAgent>();
         long[] ids = new long[7];
@@ -1063,9 +1120,16 @@ class PanelIT {
                 online(ids[i], agent, "1.3.0");
             }
             String token = adminToken();
+            JSONObject policy = null;
+            if (padded) {
+                var saved = post("/api/v1/padding/save", token, Map.of("name","test","mode","pool","poolSize",3,"minutes",0));
+                assertEquals(0, saved.getIntValue("code"), saved.getString("msg"));
+                policy = saved.getJSONArray("data").getJSONObject(0);
+            }
             var groups = java.util.List.of(
                     Map.of("nodes", java.util.List.of(ids[0], ids[1]), "strategy", "fifo"),
-                    Map.of("nodes", java.util.List.of(ids[2], ids[3]), "strategy", "fifo"),
+                    padded ? Map.of("nodes", java.util.List.of(ids[2], ids[3]), "strategy", "fifo", "paddingConfigId", policy.getLong("id"))
+                           : Map.of("nodes", java.util.List.of(ids[2], ids[3]), "strategy", "fifo"),
                     Map.of("nodes", java.util.List.of(ids[4]), "strategy", "round"),
                     Map.of("nodes", java.util.List.of(ids[5], ids[6]), "strategy", "rand"));
             var tunnel = post("/api/v1/tunnel/create", token, Map.of("name","path","type",2,"flow",1,
@@ -1078,20 +1142,63 @@ class PanelIT {
             var created = post("/api/v1/forward/create", token, Map.of("name","path","tunnelId",t,"remoteAddr",address));
             assertEquals(0, created.getIntValue("code"), created.getString("msg"));
             long id = jdbc.queryForObject("SELECT id FROM forward WHERE tunnel_id=?", Long.class,t);
+            assertEquals(200,authorize(ids[0],ids[2],id,padded));
+            assertEquals(403,authorize(ids[0],ids[2],id,!padded));
+            assertEquals(403,authorize(ids[0],ids[5],id,false));
+            assertEquals(403,authorize(ids[3],ids[2],id,padded));
             assertEquals(7, jdbc.queryForObject("SELECT COUNT(*) FROM forward_port WHERE forward_id=?", Integer.class,id));
+            var listing = post("/api/v1/forward/list",token,Map.of());
+            assertEquals(0,listing.getIntValue("code"),listing.getString("msg"));
+            assertEquals(7,listing.getJSONArray("data").getJSONObject(0).getJSONArray("ports").size());
+            try (var occupied = new java.net.ServerSocket(19025)) {
+                var conflict = post("/api/v1/forward/create",token,Map.of("name","busy","tunnelId",t,"remoteAddr",address));
+                assertNotEquals(0,conflict.getIntValue("code"));
+                assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM forward WHERE tunnel_id=?",Integer.class,t));
+                LiveAgent.assertPortClosed(19055);
+                LiveAgent.assertPortClosed(19045);
+            }
             LiveAgent.tcpRoundTrip(19000, echo);
             LiveAgent.udpRoundTrip(19010, udp);
+            if (padded) {
+                try (var client = new java.net.Socket("127.0.0.1",19000)) {
+                    echo.setSoTimeout(5000);
+                    client.setSoTimeout(5000);
+                    client.getOutputStream().write(42);
+                    try (var target = echo.accept()) {
+                        target.setSoTimeout(5000);
+                        assertEquals(42,target.getInputStream().read());
+                        policy = rotate(token, policy);
+                        awaitPadding(temp.resolve("hop2"),policy.getString("text"));
+                        awaitPadding(temp.resolve("hop3"),policy.getString("text"));
+                        agents.get(2).reload();
+                        LiveAgent.tcpRoundTrip(19000,echo);
+                        client.getOutputStream().write(43);
+                        assertEquals(43,target.getInputStream().read());
+                        target.getOutputStream().write(44);
+                        assertEquals(44,client.getInputStream().read());
+                    }
+                }
+            }
             var action = Map.of("id",id);
             assertEquals(0, post("/api/v1/forward/pause", token, action).getIntValue("code"));
             for (int i = 0; i < ids.length; i++) LiveAgent.assertPortClosed(19000 + i * 10);
             assertEquals(0, post("/api/v1/forward/resume", token, action).getIntValue("code"));
             agents.get(2).close();
             offline(ids[2]);
+            if (padded) policy = rotate(token,policy);
             LiveAgent.tcpRoundTrip(19010, echo);
             LiveAgent.udpRoundTrip(19000, udp);
             agents.get(2).start(false);
             online(ids[2], agents.get(2), "1.3.0");
+            if (padded) awaitPadding(temp.resolve("hop2"),policy.getString("text"));
+            var edit = post("/api/v1/forward/update",token,Map.of("id",id,"userId",1,"name","edit","tunnelId",t,
+                    "inPort",19005,"remoteAddr",address,"strategy","round"));
+            assertEquals(0,edit.getIntValue("code"),edit.getString("msg"));
+            LiveAgent.assertPortClosed(19000);
+            LiveAgent.tcpRoundTrip(19005,echo);
+            LiveAgent.udpRoundTrip(19010,udp);
             assertEquals(0, post("/api/v1/forward/delete", token, action).getIntValue("code"));
+            LiveAgent.assertPortClosed(19005);
             for (int i = 0; i < ids.length; i++) LiveAgent.assertPortClosed(19000 + i * 10);
         } finally {
             for (LiveAgent agent : agents) agent.close();

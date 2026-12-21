@@ -212,7 +212,7 @@ func (p *program) reload(ctx context.Context) {
 	for {
 		select {
 		case <-c:
-			if err := p.reloadConfig(); err != nil {
+			if err := socket.ReloadPadding(p.reloadConfig); err != nil {
 				logger.Default().Error(err)
 			} else {
 				logger.Default().Info("config reloaded")

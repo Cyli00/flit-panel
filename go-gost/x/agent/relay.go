@@ -33,7 +33,7 @@ type relayPermit struct {
 
 func ValidRelayService(name string) bool { return relayService.MatchString(name) }
 
-func RelayTLS(name string, exit bool) (*tls.Config, error) {
+func RelayTLS(name string, exit, padded bool) (*tls.Config, error) {
 	c := Management()
 	if c == nil || c.current.Load() == nil {
 		return nil, errors.New("节点尚未接入")
@@ -48,6 +48,9 @@ func RelayTLS(name string, exit bool) (*tls.Config, error) {
 		return nil, errors.New("无效的双向验证隧道名称")
 	}
 	grant := &relayPermit{client: c, name: name, exit: exit, pending: make(chan struct{}, 1), protocol: "flit-relay/1/" + digest([]byte(name))}
+	if padded {
+		grant.protocol = "flit-ptls/1/" + digest([]byte(name))
+	}
 	cfg := &tls.Config{MinVersion: tls.VersionTLS13, NextProtos: []string{grant.protocol},
 		VerifyConnection: grant.verify, SessionTicketsDisabled: true}
 	if exit {
@@ -89,7 +92,8 @@ func (p *relayPermit) verify(state tls.ConnectionState) error {
 		Service string `json:"service"`
 		Peer    string `json:"peer"`
 		Exit    bool   `json:"exit"`
-	}{p.name, fingerprint, p.exit})
+		Padded  bool   `json:"padded"`
+	}{p.name, fingerprint, p.exit, strings.HasPrefix(p.protocol, "flit-ptls/")})
 	if err != nil {
 		return err
 	}
