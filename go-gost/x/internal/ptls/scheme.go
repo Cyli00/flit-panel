@@ -11,6 +11,11 @@ import (
 )
 
 const Protocol = "ptls"
+const PoolProtocol = "ptls-pool"
+
+func IsProtocol(name string) bool {
+	return name == Protocol || name == PoolProtocol
+}
 
 type segment struct{ low, high int }
 

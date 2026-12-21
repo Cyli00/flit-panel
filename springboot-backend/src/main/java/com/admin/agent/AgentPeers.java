@@ -14,6 +14,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RequiredArgsConstructor
 public class AgentPeers {
     public static final String PROTOCOL = "flit-tls";
+    public static final String POOL = "ptls-pool";
     static final String PATH = "/agent/peer";
     private final JdbcTemplate jdbc;
 
@@ -34,6 +35,9 @@ public class AgentPeers {
         }
         String[] parts = service.split("_");
         boolean padded = Boolean.TRUE.equals(request.get("padded"));
+        if (request.containsKey("reuse") && !(request.get("reuse") instanceof Boolean)) return ResponseEntity.badRequest().build();
+        boolean reuse = Boolean.TRUE.equals(request.get("reuse"));
+        if (reuse && !padded) return ResponseEntity.badRequest().build();
         String incoming = exit ? "mtls:" + peer : identity.credential();
         String outgoing = exit ? identity.credential() : "mtls:" + peer;
         Integer matches = jdbc.queryForObject("""
@@ -53,7 +57,7 @@ public class AgentPeers {
                   AND ((u.role_id=0 AND IFNULL(g.id,0)=?)
                      OR (g.id=? AND g.status=1 AND g.exp_time>? AND u.exp_time>?))
                 """, Integer.class, incoming, outgoing, parts[0], parts[1], PROTOCOL, padded,
-                padded ? "ptls" : PROTOCOL, exit, identity.nodeId(),
+                reuse ? POOL : padded ? "ptls" : PROTOCOL, exit, identity.nodeId(),
                 parts[2], parts[2], System.currentTimeMillis(), System.currentTimeMillis());
         return Integer.valueOf(1).equals(matches) ? ResponseEntity.ok("ok") : ResponseEntity.status(403).build();
     }

@@ -15,6 +15,12 @@ import (
 
 func init() {
 	registry.DialerRegistry().Register("tls", NewDialer)
+	registry.DialerRegistry().Register(ptls.PoolProtocol, func(opts ...dialer.Option) dialer.Dialer {
+		d := NewDialer(opts...).(*tlsDialer)
+		d.scheme = new(ptls.Store)
+		d.pool = new(ptls.Pool)
+		return d
+	})
 	registry.DialerRegistry().Register(ptls.Protocol, func(opts ...dialer.Option) dialer.Dialer {
 		d := NewDialer(opts...).(*tlsDialer)
 		d.scheme = new(ptls.Store)
@@ -23,6 +29,7 @@ func init() {
 }
 
 type tlsDialer struct {
+	pool    *ptls.Pool
 	scheme  *ptls.Store
 	md      metadata
 	logger  logger.Logger
@@ -60,6 +67,11 @@ func (d *tlsDialer) Init(md md.Metadata) (err error) {
 }
 
 func (d *tlsDialer) Dial(ctx context.Context, addr string, opts ...dialer.DialOption) (net.Conn, error) {
+	if d.pool != nil {
+		if c, err := d.pool.Reuse(ctx, addr, d.scheme, d.options.TLSConfig); err != nil || c != nil {
+			return c, err
+		}
+	}
 	var options dialer.DialOptions
 	for _, opt := range opts {
 		opt(&options)
@@ -74,6 +86,9 @@ func (d *tlsDialer) Dial(ctx context.Context, addr string, opts ...dialer.DialOp
 
 // Handshake implements dialer.Handshaker
 func (d *tlsDialer) Handshake(ctx context.Context, conn net.Conn, options ...dialer.HandshakeOption) (net.Conn, error) {
+	if _, reused := conn.(*ptls.Stream); d.pool != nil && reused {
+		return conn, nil
+	}
 	if d.md.handshakeTimeout > 0 {
 		conn.SetDeadline(time.Now().Add(d.md.handshakeTimeout))
 		defer conn.SetDeadline(time.Time{})
@@ -85,6 +100,13 @@ func (d *tlsDialer) Handshake(ctx context.Context, conn net.Conn, options ...dia
 		return nil, err
 	}
 
+	if d.pool != nil {
+		stream, err := d.pool.Start(ctx, tlsConn, d.scheme)
+		if err != nil {
+			conn.Close()
+		}
+		return stream, err
+	}
 	if d.scheme != nil {
 		padded, err := ptls.Handshake(tlsConn, d.scheme, false)
 		if err != nil {

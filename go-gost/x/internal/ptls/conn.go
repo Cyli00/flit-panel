@@ -78,7 +78,7 @@ func receive(r io.Reader) (byte, []byte, error) {
 	return head[0], b, err
 }
 
-func Handshake(raw *tls.Conn, store *Store, server bool) (net.Conn, error) {
+func Handshake(raw *tls.Conn, store *Store, server bool) (*conn, error) {
 	state := raw.ConnectionState()
 	if len(state.VerifiedChains) == 0 || !state.HandshakeComplete {
 		return nil, badFrame

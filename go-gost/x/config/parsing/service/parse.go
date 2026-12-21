@@ -83,8 +83,8 @@ func ParseService(cfg *config.ServiceConfig) (service.Service, error) {
 	}
 
 	transportType := cfg.Listener.Type
-	if transportType == agent.RelayProtocol || transportType == ptls.Protocol {
-		tlsConfig, err = agent.RelayTLS(cfg.Name, true, transportType == ptls.Protocol)
+	if transportType == agent.RelayProtocol || ptls.IsProtocol(transportType) {
+		tlsConfig, err = agent.RelayTLS(cfg.Name, true, transportType)
 		if err != nil {
 			return nil, err
 		}

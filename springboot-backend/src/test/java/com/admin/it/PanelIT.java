@@ -995,12 +995,12 @@ class PanelIT {
     @org.springframework.beans.factory.annotation.Autowired
     private com.admin.agent.AgentPeers peers;
 
-    private int authorize(long from, long to, long forward, boolean padded) {
+    private int authorize(long from, long to, long forward, boolean padded, boolean reuse) {
         String key = jdbc.queryForObject("SELECT secret FROM node WHERE id=?",String.class,from);
         String peer = jdbc.queryForObject("SELECT secret FROM node WHERE id=?",String.class,to);
         var actor = new com.admin.agent.AgentIdentity(from,key,java.time.Instant.now().plusSeconds(60));
         return peers.verify(JSON.toJSONString(Map.of("exit",false,"peer",peer.substring(5),"service",forward+"_1_0",
-                "padded",padded)), actor).getStatusCode().value();
+                "padded",padded,"reuse",reuse)), actor).getStatusCode().value();
     }
 
     @Test
@@ -1046,9 +1046,9 @@ class PanelIT {
     }
 
     @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    @org.junit.jupiter.params.provider.CsvSource({"false,false", "true,false", "true,true"})
     @EnabledIfEnvironmentVariable(named = "FLIT_AGENT_BIN", matches = ".+")
-    void relayPath(boolean padded, @org.junit.jupiter.api.io.TempDir java.nio.file.Path temp) throws Exception {
+    void relayPath(boolean padded, boolean reuse, @org.junit.jupiter.api.io.TempDir java.nio.file.Path temp) throws Exception {
         useTestAgentPort();
         var agents = new java.util.ArrayList<LiveAgent>();
         long[] ids = new long[7];
@@ -1075,7 +1075,7 @@ class PanelIT {
             }
             var groups = java.util.List.of(
                     Map.of("nodes", java.util.List.of(ids[0], ids[1]), "strategy", "fifo"),
-                    padded ? Map.of("nodes", java.util.List.of(ids[2], ids[3]), "strategy", "fifo", "paddingConfigId", policy.getLong("id"))
+                    padded ? Map.of("nodes", java.util.List.of(ids[2], ids[3]), "strategy", "fifo", "paddingConfigId", policy.getLong("id"), "reuse", reuse)
                            : Map.of("nodes", java.util.List.of(ids[2], ids[3]), "strategy", "fifo"),
                     Map.of("nodes", java.util.List.of(ids[4]), "strategy", "round"),
                     Map.of("nodes", java.util.List.of(ids[5], ids[6]), "strategy", "rand"));
@@ -1089,10 +1089,11 @@ class PanelIT {
             var created = post("/api/v1/forward/create", token, Map.of("name","path","tunnelId",t,"remoteAddr",address));
             assertEquals(0, created.getIntValue("code"), created.getString("msg"));
             long id = jdbc.queryForObject("SELECT id FROM forward WHERE tunnel_id=?", Long.class,t);
-            assertEquals(200,authorize(ids[0],ids[2],id,padded));
-            assertEquals(403,authorize(ids[0],ids[2],id,!padded));
-            assertEquals(403,authorize(ids[0],ids[5],id,false));
-            assertEquals(403,authorize(ids[3],ids[2],id,padded));
+            assertEquals(200,authorize(ids[0],ids[2],id,padded,reuse));
+            if (padded) assertEquals(403,authorize(ids[0],ids[2],id,true,!reuse));
+            assertEquals(403,authorize(ids[0],ids[2],id,!padded,false));
+            assertEquals(403,authorize(ids[0],ids[5],id,false,false));
+            assertEquals(403,authorize(ids[3],ids[2],id,padded,reuse));
             assertEquals(7, jdbc.queryForObject("SELECT COUNT(*) FROM forward_port WHERE forward_id=?", Integer.class,id));
             var listing = post("/api/v1/forward/list",token,Map.of());
             assertEquals(0,listing.getIntValue("code"),listing.getString("msg"));

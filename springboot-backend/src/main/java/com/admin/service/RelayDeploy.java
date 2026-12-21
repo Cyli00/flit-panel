@@ -27,7 +27,7 @@ public class RelayDeploy {
 
     private Map<String,Object> transport(RelayPaths.Hop hop) {
         if (hop.paddingConfigId() == null) return Map.of("type", "flit-tls");
-        return Map.of("type", "ptls", "metadata", Map.of("scheme", policies.current(hop.paddingConfigId()).text()));
+        return Map.of("type", hop.transport(), "metadata", Map.of("scheme", policies.current(hop.paddingConfigId()).text()));
     }
 
     private record Step(long node, String action, Object body, String reverse, Object previous) {

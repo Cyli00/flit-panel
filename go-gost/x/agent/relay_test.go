@@ -60,7 +60,7 @@ func TestRelayResumption(t *testing.T) {
 	defer SetManagement(previous)
 	makeConfig := func(c *Client, name string, exit bool) *tls.Config {
 		SetManagement(c)
-		cfg, err := RelayTLS(name, exit, true)
+		cfg, err := RelayTLS(name, exit, "ptls")
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -359,8 +359,13 @@ public class WebSocketServer extends TextWebSocketHandler implements SubProtocol
     }
 
     public static boolean supportsPadding(Long nodeId) {
+        return supportsPadding(nodeId, false);
+    }
+
+    public static boolean supportsPadding(Long nodeId, boolean reuse) {
         var session = nodeSessions.get(nodeId);
-        return session != null && session.isOpen() && Boolean.TRUE.equals(session.getAttributes().get("ptls"));
+        return session != null && session.isOpen() && Boolean.TRUE.equals(session.getAttributes().get("ptls"))
+                && (!reuse || Boolean.TRUE.equals(session.getAttributes().get("ptlsPool")));
     }
 
     public static GostDto send_msg(Long nodeId, Object msg, String type) {

@@ -108,8 +108,8 @@ func ParseNode(hop string, cfg *config.NodeConfig, log logger.Logger) (*chain.No
 	}
 
 	transportType := cfg.Dialer.Type
-	if transportType == agent.RelayProtocol || transportType == ptls.Protocol {
-		tlsConfig, err = agent.RelayTLS(cfg.Name, false, transportType == ptls.Protocol)
+	if transportType == agent.RelayProtocol || ptls.IsProtocol(transportType) {
+		tlsConfig, err = agent.RelayTLS(cfg.Name, false, transportType)
 		if err != nil {
 			return nil, err
 		}

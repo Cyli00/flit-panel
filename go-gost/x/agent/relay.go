@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/go-gost/x/internal/ptls"
 )
 
 const RelayProtocol = "flit-tls"
@@ -22,18 +24,20 @@ func SetManagement(client *Client) { management.Store(client) }
 func Management() *Client          { return management.Load() }
 
 type relayPermit struct {
-	client   *Client
-	name     string
-	exit     bool
-	protocol string
-	pending  chan struct{}
-	approved string
-	expires  time.Time
+	client    *Client
+	name      string
+	exit      bool
+	protocol  string
+	transport string
+	pending   chan struct{}
+	approved  string
+	expires   time.Time
 }
 
 func ValidRelayService(name string) bool { return relayService.MatchString(name) }
 
-func RelayTLS(name string, exit, padded bool) (*tls.Config, error) {
+func RelayTLS(name string, exit bool, transport string) (*tls.Config, error) {
+	padded := ptls.IsProtocol(transport)
 	c := Management()
 	if c == nil || c.current.Load() == nil {
 		return nil, errors.New("节点尚未接入")
@@ -47,10 +51,22 @@ func RelayTLS(name string, exit, padded bool) (*tls.Config, error) {
 	if !found || !ValidRelayService(name) {
 		return nil, errors.New("无效的双向验证隧道名称")
 	}
-	grant := &relayPermit{client: c, name: name, exit: exit, pending: make(chan struct{}, 1), protocol: "flit-relay/1/" + digest([]byte(name))}
-	if padded {
-		grant.protocol = "flit-ptls/1/" + digest([]byte(name))
+	var prefix string
+	switch transport {
+	case RelayProtocol:
+		prefix = "flit-relay/1/"
+	case ptls.Protocol:
+		prefix = "flit-ptls/1/"
+	case ptls.PoolProtocol:
+		prefix = "flit-ptls/2/"
+	default:
+		return nil, errors.New("无效的隧道传输协议")
 	}
+	limit := 1
+	if padded {
+		limit = 16
+	}
+	grant := &relayPermit{client: c, name: name, exit: exit, transport: transport, pending: make(chan struct{}, limit), protocol: prefix + digest([]byte(name))}
 	cfg := &tls.Config{MinVersion: tls.VersionTLS13, NextProtos: []string{grant.protocol},
 		VerifyConnection: grant.verify, SessionTicketsDisabled: !padded}
 	if exit {
@@ -58,6 +74,9 @@ func RelayTLS(name string, exit, padded bool) (*tls.Config, error) {
 		cfg.ClientAuth = tls.RequireAndVerifyClientCert
 		cfg.GetCertificate = func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 			cert := c.current.Load()
+			if cert == nil || cert.Leaf == nil {
+				return nil, errors.New("节点尚未接入")
+			}
 			if err := cert.Leaf.VerifyHostname(relayName); err != nil {
 				return nil, fmt.Errorf("需续期节点证书: %w", err)
 			}
@@ -87,24 +106,23 @@ func (p *relayPermit) verify(state tls.ConnectionState) error {
 	fingerprint := digest(state.PeerCertificates[0].RawSubjectPublicKeyInfo)
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	padded := strings.HasPrefix(p.protocol, "flit-ptls/")
-	if !padded {
-		select {
-		case p.pending <- struct{}{}:
-			defer func() { <-p.pending }()
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-		if fingerprint == p.approved && now.Before(p.expires) {
-			return nil
-		}
+	padded := ptls.IsProtocol(p.transport)
+	select {
+	case p.pending <- struct{}{}:
+		defer func() { <-p.pending }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if !padded && fingerprint == p.approved && time.Now().Before(p.expires) {
+		return nil
 	}
 	payload, err := json.Marshal(struct {
 		Service string `json:"service"`
 		Peer    string `json:"peer"`
 		Exit    bool   `json:"exit"`
 		Padded  bool   `json:"padded"`
-	}{p.name, fingerprint, p.exit, padded})
+		Reuse   bool   `json:"reuse,omitempty"`
+	}{p.name, fingerprint, p.exit, padded, p.transport == ptls.PoolProtocol})
 	if err != nil {
 		return err
 	}

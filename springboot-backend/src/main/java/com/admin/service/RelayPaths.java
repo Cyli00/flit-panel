@@ -24,7 +24,16 @@ public class RelayPaths {
     private final NodeMapper nodes;
     private final PaddingPolicies policies;
 
-    public record Hop(List<Long> nodes, String strategy, Long paddingConfigId) {}
+    public record Hop(List<Long> nodes, String strategy, Long paddingConfigId, Boolean reuse) {
+        public Hop {
+            reuse = Boolean.TRUE.equals(reuse);
+        }
+
+        public String transport() {
+            if (paddingConfigId == null) return AgentPeers.PROTOCOL;
+            return reuse ? AgentPeers.POOL : "ptls";
+        }
+    }
     public record Port(long nodeId, String ip, int port, int hop) {}
 
     public static boolean managed(Tunnel t) {
@@ -78,12 +87,13 @@ public class RelayPaths {
                     hop.strategy == null || !Set.of("fifo", "round", "rand").contains(hop.strategy))
                 throw new RequestRejectedException("每跳请选择 1 至 8 个节点和有效策略");
             if (hop.nodes.stream().anyMatch(Objects::isNull)) throw new RequestRejectedException("节点 ID 不能为空");
+            if (hop.reuse && hop.paddingConfigId == null) throw new RequestRejectedException("连接复用需要选择 PTLS 策略");
             if (hop.paddingConfigId != null) {
                 if (i == 0) throw new RequestRejectedException("首个入口不接受节点间策略");
                 policies.current(hop.paddingConfigId);
                 if (!java.util.stream.Stream.concat(hop.nodes.stream(), hops.get(i-1).nodes.stream())
-                        .allMatch(com.admin.common.utils.WebSocketServer::supportsPadding))
-                    throw new RequestRejectedException("使用 ptls 的相邻两跳都需升级 Agent 并在线");
+                        .allMatch(id -> com.admin.common.utils.WebSocketServer.supportsPadding(id, hop.reuse)))
+                    throw new RequestRejectedException(hop.reuse ? "启用 PTLS 连接复用需要相邻两跳的全部节点升级并在线" : "使用 ptls 的相邻两跳都需升级 Agent 并在线");
             }
             for (Long id : hop.nodes) {
                 if (id < 1 || !seen.add(id) || seen.size() > 24)
@@ -101,15 +111,14 @@ public class RelayPaths {
         List<Hop> hops = tunnel.getHops();
         if (!managed(tunnel)) {
             hops = new ArrayList<>();
-            hops.add(new Hop(List.of(tunnel.getInNodeId()), "fifo", null));
-            if (tunnel.getType() == 2) hops.add(new Hop(List.of(tunnel.getOutNodeId()), "fifo", null));
+            hops.add(new Hop(List.of(tunnel.getInNodeId()), "fifo", null, false));
+            if (tunnel.getType() == 2) hops.add(new Hop(List.of(tunnel.getOutNodeId()), "fifo", null, false));
         }
         jdbc.update("DELETE FROM chain_tunnel WHERE tunnel_id=?", tunnel.getId());
         for (int i = 0; i < hops.size(); i++) {
             Hop hop = hops.get(i);
             int role = i == 0 ? 1 : i == hops.size() - 1 ? 3 : 2;
-            String protocol = i == 0 ? "tcp" : managed(tunnel) ? AgentPeers.PROTOCOL : tunnel.getProtocol();
-            if (hop.paddingConfigId != null) protocol = "ptls";
+            String protocol = i == 0 ? "tcp" : managed(tunnel) ? hop.transport() : tunnel.getProtocol();
             for (int p = 0; p < hop.nodes.size(); p++)
                 jdbc.update("INSERT INTO chain_tunnel(tunnel_id,inx,position_in_group,chain_type,node_id,strategy,protocol,padding_config_id) VALUES(?,?,?,?,?,?,?,?)",
                         tunnel.getId(), i, p, role, hop.nodes.get(p), hop.strategy, protocol, hop.paddingConfigId);
@@ -121,7 +130,8 @@ public class RelayPaths {
         jdbc.query("SELECT * FROM chain_tunnel WHERE tunnel_id=? ORDER BY inx,position_in_group", rs -> {
             int index = rs.getInt("inx");
             if (index == groups.size())
-                groups.add(new Hop(new ArrayList<>(), rs.getString("strategy"), rs.getObject("padding_config_id", Long.class)));
+                groups.add(new Hop(new ArrayList<>(), rs.getString("strategy"), rs.getObject("padding_config_id", Long.class),
+                        AgentPeers.POOL.equals(rs.getString("protocol"))));
             groups.get(index).nodes.add(rs.getLong("node_id"));
         }, id);
         if (groups.size() < 2) throw new RequestRejectedException("链路配置不完整");

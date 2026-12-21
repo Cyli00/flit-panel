@@ -115,6 +115,7 @@ func (w *WebSocketReporter) run(ctx context.Context) error {
 	flags := w.client.Protocols()
 	query := url.Values{"type": {"1"}, "version": {"1.3.0"}, "http": {strconv.Itoa(flags.HTTP)}, "tls": {strconv.Itoa(flags.TLS)}, "socks": {strconv.Itoa(flags.Socks)}}
 	query.Set("ptls", "1")
+	query.Set("ptlsPool", "1")
 	endpoint := url.URL{Scheme: "wss", Host: w.client.Address(), Path: "/system-info", RawQuery: query.Encode()}
 	dialer := websocket.Dialer{HandshakeTimeout: 10 * time.Second, TLSClientConfig: w.client.TLSConfig()}
 	conn, resp, err := dialer.DialContext(ctx, endpoint.String(), nil)

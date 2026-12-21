@@ -47,7 +47,7 @@ func applyPadding(schemes map[string]*ptls.Scheme, persist bool) error {
 		found := 0
 		changed := false
 		for i, svc := range next.Services {
-			if svc == nil || schemes[svc.Name] == nil || svc.Listener == nil || svc.Listener.Type != ptls.Protocol {
+			if svc == nil || schemes[svc.Name] == nil || svc.Listener == nil || !ptls.IsProtocol(svc.Listener.Type) {
 				continue
 			}
 			found++
@@ -89,7 +89,7 @@ func ReloadPadding(fallback func() error) error {
 	defer commandLock.Unlock()
 	expected := make(map[string]bool)
 	for _, svc := range config.Global().Services {
-		if svc != nil && svc.Listener != nil && svc.Listener.Type == ptls.Protocol {
+		if svc != nil && svc.Listener != nil && ptls.IsProtocol(svc.Listener.Type) {
 			expected[svc.Name] = true
 		}
 	}
@@ -111,7 +111,7 @@ func ReloadPadding(fallback func() error) error {
 	}
 	schemes := make(map[string]*ptls.Scheme)
 	for _, svc := range saved.Services {
-		if svc == nil || !expected[svc.Name] || svc.Listener == nil || svc.Listener.Type != ptls.Protocol {
+		if svc == nil || !expected[svc.Name] || svc.Listener == nil || !ptls.IsProtocol(svc.Listener.Type) {
 			continue
 		}
 		text, _ := svc.Listener.Metadata["scheme"].(string)

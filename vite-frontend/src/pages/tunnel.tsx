@@ -24,7 +24,7 @@ import {
   diagnoseTunnel
 } from "@/api";
 
-type Hop = { nodes: number[]; strategy: string; paddingConfigId?: number };
+type Hop = { nodes: number[]; strategy: string; paddingConfigId?: number; reuse?: boolean };
 const strategies: Record<string, string> = { fifo: "顺序主备", round: "轮询", rand: "随机" };
 const hopLabel = (index: number, length: number) => index === 0 ? "入口" : index === length - 1 ? "出口" : "中转 " + index;
 const emptyHop = (): Hop => ({ nodes: [], strategy: "fifo" });
@@ -531,7 +531,7 @@ export default function TunnelPage() {
                               <div className="mb-1 flex items-center justify-between gap-2 text-default-600">
                                 <span className="font-medium">{hopLabel(index, groups.length)}</span>
                                 {index > 0 && (
-                                  <span>{hop.paddingConfigId ? 'PTLS' : 'mTLS'} · {strategies[hop.strategy]}</span>
+                                  <span>{hop.reuse ? 'PTLS 复用' : hop.paddingConfigId ? 'PTLS' : 'mTLS'} · {strategies[hop.strategy]}</span>
                                 )}
                               </div>
                               <div className="break-words font-mono">{hop.nodes.map(getNodeName).join(' / ')}</div>
@@ -869,7 +869,9 @@ export default function TunnelPage() {
                           selectedKeys={[form.hops ? "flit-tls" : form.protocol]}
                           isDisabled={!!form.hops || (isEdit && form.protocol === "flit-tls")}
                           disabledKeys={isEdit ? ["flit-tls"] : []}
-                          description={form.hops || form.protocol === "flit-tls"
+                          description={form.hops?.some(hop => hop.paddingConfigId)
+                            ? "每次新建或复用 PTLS 连接都需要面板在线确认授权。"
+                            : form.hops || form.protocol === "flit-tls"
                             ? "两端需安全接入。面板离线超过 30 秒时可能无法新建连接。"
                             : "兼容模式不核验两端节点身份，TCP 和 MTCP 为明文。"}
                           onSelectionChange={(keys) => {
@@ -972,7 +974,7 @@ export default function TunnelPage() {
                                     <p className="break-words">{hop.nodes.map(getNodeName).join(" / ")}</p>
                                     {index > 0 && (
                                       <p className="text-xs text-default-500">
-                                        {hop.paddingConfigId ? "PTLS · " + (policy?.name ?? "已绑定策略") : "mTLS"} · {strategies[hop.strategy]}
+                                        {hop.paddingConfigId ? (hop.reuse ? "PTLS 复用 · " : "PTLS · ") + (policy?.name ?? "已绑定策略") : "mTLS"} · {strategies[hop.strategy]}
                                       </p>
                                     )}
                                   </div>
@@ -991,13 +993,22 @@ export default function TunnelPage() {
                                         <Select variant="bordered" label="接入协议" disallowEmptySelection
                                           selectedKeys={[String(hop.paddingConfigId || 0)]}
                                           items={[{ id: 0, name: "mTLS" }, ...policies.map(p => ({ id: p.id, name: "PTLS · " + p.name }))]}
-                                          onSelectionChange={keys => change({ paddingConfigId: Number(Array.from(keys)[0]) || undefined })}>
+                                          onSelectionChange={keys => {
+                                            const paddingConfigId = Number(Array.from(keys)[0]) || undefined;
+                                            change({ paddingConfigId, reuse: !!paddingConfigId && !!hop.reuse });
+                                          }}>
                                           {item => <SelectItem key={String(item.id)}>{item.name}</SelectItem>}
                                         </Select>
                                         <Select variant="bordered" label="上游选路策略" disallowEmptySelection selectedKeys={[hop.strategy]}
                                           onSelectionChange={keys => change({ strategy: String(Array.from(keys)[0]) })}>
                                           {Object.entries(strategies).map(([key, name]) => <SelectItem key={key}>{name}</SelectItem>)}
                                         </Select>
+                                        {!!hop.paddingConfigId && (
+                                          <Switch className="sm:col-span-2" size="sm" isSelected={!!hop.reuse}
+                                            onValueChange={reuse => change({ reuse })}>
+                                            复用空闲 TLS 连接
+                                          </Switch>
+                                        )}
                                       </div>
                                     )}
                                   </>
