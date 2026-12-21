@@ -52,7 +52,7 @@ func RelayTLS(name string, exit, padded bool) (*tls.Config, error) {
 		grant.protocol = "flit-ptls/1/" + digest([]byte(name))
 	}
 	cfg := &tls.Config{MinVersion: tls.VersionTLS13, NextProtos: []string{grant.protocol},
-		VerifyConnection: grant.verify, SessionTicketsDisabled: true}
+		VerifyConnection: grant.verify, SessionTicketsDisabled: !padded}
 	if exit {
 		cfg.ClientCAs = c.roots
 		cfg.ClientAuth = tls.RequireAndVerifyClientCert
@@ -68,6 +68,9 @@ func RelayTLS(name string, exit, padded bool) (*tls.Config, error) {
 		cfg.RootCAs = c.roots
 		cfg.GetClientCertificate = c.TLSConfig().GetClientCertificate
 	}
+	if padded {
+		enableRelayTickets(cfg, c, exit)
+	}
 	return cfg, nil
 }
 
@@ -75,25 +78,33 @@ func (p *relayPermit) verify(state tls.ConnectionState) error {
 	if state.NegotiatedProtocol != p.protocol || len(state.VerifiedChains) == 0 || len(state.PeerCertificates) == 0 {
 		return errors.New("拒绝未认证或跨转发的隧道")
 	}
+	now := time.Now()
+	local := p.client.current.Load()
+	if local == nil || local.Leaf == nil || now.Before(local.Leaf.NotBefore) || !now.Before(local.Leaf.NotAfter) ||
+		now.Before(state.PeerCertificates[0].NotBefore) || !now.Before(state.PeerCertificates[0].NotAfter) {
+		return errors.New("隧道证书已失效")
+	}
 	fingerprint := digest(state.PeerCertificates[0].RawSubjectPublicKeyInfo)
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	select {
-	case p.pending <- struct{}{}:
-		defer func() { <-p.pending }()
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	now := time.Now()
-	if fingerprint == p.approved && now.Before(p.expires) {
-		return nil
+	padded := strings.HasPrefix(p.protocol, "flit-ptls/")
+	if !padded {
+		select {
+		case p.pending <- struct{}{}:
+			defer func() { <-p.pending }()
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		if fingerprint == p.approved && now.Before(p.expires) {
+			return nil
+		}
 	}
 	payload, err := json.Marshal(struct {
 		Service string `json:"service"`
 		Peer    string `json:"peer"`
 		Exit    bool   `json:"exit"`
 		Padded  bool   `json:"padded"`
-	}{p.name, fingerprint, p.exit, strings.HasPrefix(p.protocol, "flit-ptls/")})
+	}{p.name, fingerprint, p.exit, padded})
 	if err != nil {
 		return err
 	}
@@ -104,7 +115,9 @@ func (p *relayPermit) verify(state tls.ConnectionState) error {
 	if string(reply) != "ok" {
 		return errors.New("隧道对端未授权")
 	}
-	p.approved = fingerprint
-	p.expires = now.Add(30 * time.Second)
+	if !padded {
+		p.approved = fingerprint
+		p.expires = now.Add(30 * time.Second)
+	}
 	return nil
 }
