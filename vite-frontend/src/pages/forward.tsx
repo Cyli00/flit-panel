@@ -1,3 +1,4 @@
+import { parsePorts } from "@/utils/ports";
 import { useState, useEffect } from "react";
 import { Card, CardBody, CardHeader } from "@heroui/card";
 import { Button } from "@heroui/button";
@@ -72,6 +73,18 @@ interface Tunnel {
   name: string;
   inNodePortSta?: number;
   inNodePortEnd?: number;
+  inNodePortRange?: string;
+}
+
+function allowedPorts(tunnel?: Tunnel | null) {
+  return tunnel?.inNodePortRange || (tunnel?.inNodePortSta && tunnel.inNodePortEnd
+    ? `${tunnel.inNodePortSta}-${tunnel.inNodePortEnd}` : "");
+}
+
+function portError(port: number, tunnel?: Tunnel | null) {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return "端口号必须是 1–65535 之间的整数";
+  const range = allowedPorts(tunnel);
+  return range && !parsePorts(range)?.includes(port) ? `允许范围: ${range}` : "";
 }
 
 interface ForwardForm {
@@ -422,16 +435,11 @@ export default function ForwardPage() {
       }
     }
     
-    if (form.inPort !== null && (form.inPort < 1 || form.inPort > 65535)) {
-      newErrors.inPort = '端口号必须在1-65535之间';
+    if (form.inPort !== null) {
+      const message = portError(form.inPort, selectedTunnel);
+      if (message) newErrors.inPort = message;
     }
-    
-    if (selectedTunnel && selectedTunnel.inNodePortSta && selectedTunnel.inNodePortEnd && form.inPort) {
-      if (form.inPort < selectedTunnel.inNodePortSta || form.inPort > selectedTunnel.inNodePortEnd) {
-        newErrors.inPort = `端口号必须在${selectedTunnel.inNodePortSta}-${selectedTunnel.inNodePortEnd}范围内`;
-      }
-    }
-    
+
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
   };
@@ -935,12 +943,13 @@ export default function ForwardPage() {
           // 处理入口端口
           let portNumber: number | null = null;
           if (inPort && inPort.trim()) {
-            const port = parseInt(inPort.trim());
-            if (isNaN(port) || port < 1 || port > 65535) {
+            const port = /^\d+$/.test(inPort.trim()) ? Number(inPort) : NaN;
+            const message = portError(port, tunnels.find(t => t.id === selectedTunnelForImport));
+            if (message) {
               setImportResults(prev => [{
                 line,
                 success: false,
-                message: '入口端口格式错误，应为1-65535之间的数字'
+                message
               }, ...prev]);
               continue;
             }
@@ -1610,14 +1619,14 @@ export default function ForwardPage() {
                       value={form.inPort?.toString() || ''}
                       onChange={(e) => setForm(prev => ({ 
                         ...prev, 
-                        inPort: e.target.value ? parseInt(e.target.value) : null 
+                        inPort: e.target.value ? Number(e.target.value) : null
                       }))}
                       isInvalid={!!errors.inPort}
                       errorMessage={errors.inPort}
                       variant="bordered"
                       description={
-                        selectedTunnel && selectedTunnel.inNodePortSta && selectedTunnel.inNodePortEnd
-                          ? `允许范围: ${selectedTunnel.inNodePortSta}-${selectedTunnel.inNodePortEnd}`
+                        allowedPorts(selectedTunnel)
+                          ? `允许范围: ${allowedPorts(selectedTunnel)}`
                           : '留空将自动分配可用端口'
                       }
                     />

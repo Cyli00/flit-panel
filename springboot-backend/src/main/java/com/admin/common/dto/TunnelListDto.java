@@ -24,6 +24,8 @@ public class TunnelListDto {
      */
     private Integer inNodePortEnd;
 
+    private String inNodePortRange;
+
     /**
      * 隧道类型（1-端口转发，2-隧道转发）
      */

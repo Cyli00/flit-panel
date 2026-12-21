@@ -1,3 +1,4 @@
+import { parsePorts } from "@/utils/ports";
 import { useState, useEffect, useRef } from "react";
 import { Card, CardBody, CardHeader } from "@heroui/card";
 import { Button } from "@heroui/button";
@@ -516,16 +517,14 @@ export default function NodePage() {
       newErrors.serverIp = '请输入有效的IPv4、IPv6地址或域名';
     }
     
-    if (!form.portSta || form.portSta < 1 || form.portSta > 65535) {
+    if (form.portRange?.trim()) {
+      if (!parsePorts(form.portRange)) newErrors.portRange = "请填写 1–65535 内不重叠的端口，如 1000-2000,8443";
+    } else if (form.portSta < 1 || form.portSta > 65535) {
       newErrors.portSta = '端口范围必须在1-65535之间';
+    } else if (form.portEnd < form.portSta || form.portEnd > 65535) {
+      newErrors.portEnd = '结束端口应介于起始端口与 65535 之间';
     }
-    
-    if (!form.portEnd || form.portEnd < 1 || form.portEnd > 65535) {
-      newErrors.portEnd = '端口范围必须在1-65535之间';
-    } else if (form.portEnd < form.portSta) {
-      newErrors.portEnd = '结束端口不能小于起始端口';
-    }
-    
+
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
   };
@@ -635,7 +634,9 @@ export default function NodePage() {
         .filter(ip => ip)
         .join(',');
         
-      const data = { ...settings, ip };
+      const custom = parsePorts(settings.portRange ?? "");
+      const data = { ...settings, ip, portRange: custom?.portRange ?? "",
+        portSta: custom?.portSta ?? settings.portSta, portEnd: custom?.portEnd ?? settings.portEnd };
       const res = isEdit
         ? await updateNode({ ...data, id, updatedTime })
         : await createNode(data);
@@ -949,6 +950,7 @@ export default function NodePage() {
                     label="起始端口"
                     type="number"
                     placeholder="1000"
+                    isDisabled={!!form.portRange?.trim()}
                     value={form.portSta.toString()}
                     onChange={(e) => setForm(prev => ({ ...prev, portSta: parseInt(e.target.value) || 1000 }))}
                     isInvalid={!!errors.portSta}
@@ -962,6 +964,7 @@ export default function NodePage() {
                     label="结束端口"
                     type="number"
                     placeholder="65535"
+                    isDisabled={!!form.portRange?.trim()}
                     value={form.portEnd.toString()}
                     onChange={(e) => setForm(prev => ({ ...prev, portEnd: parseInt(e.target.value) || 65535 }))}
                     isInvalid={!!errors.portEnd}
@@ -974,6 +977,7 @@ export default function NodePage() {
 
                 <Input label="自定义可用端口" placeholder="1000-2000,8443" variant="bordered"
                   description="填写后覆盖起止端口，留空使用连续范围"
+                  isInvalid={!!errors.portRange} errorMessage={errors.portRange}
                   maxLength={1024} value={form.portRange ?? ""}
                   onValueChange={portRange => setForm(prev => ({ ...prev, portRange }))} />
                 <Divider />
