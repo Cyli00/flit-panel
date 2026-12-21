@@ -275,6 +275,23 @@ class PanelIT {
     // ---------------------------------------------------------------- P0: 端口并发分配
 
     @Test
+    void legacyEndpointsOnOneNodeReserveBothPortsAndReleaseAfterFailure() {
+        long t = tunnel("local-relay");
+        jdbc.update("UPDATE tunnel SET type=2 WHERE id=?", t);
+        jdbc.update("UPDATE node SET port_range='10001,10004' WHERE id=?", nodeId);
+        var request = Map.of("name", "loop", "tunnelId", t, "remoteAddr", "example.test:80", "inPort", 10004);
+        String token = adminToken();
+        node.failAll("AddService", "test rejection");
+        assertNotEquals(0, post("/api/v1/forward/create", token, request).getIntValue("code"));
+        node.failAll("AddService", "OK");
+        postOk("/api/v1/forward/create", token, request);
+        assertEquals(List.of(10001, 10004), jdbc.queryForList(
+                "SELECT port FROM forward_port WHERE node_id=? ORDER BY port", Integer.class, nodeId));
+        assertEquals(10001, jdbc.queryForObject("SELECT out_port FROM forward WHERE tunnel_id=?", Integer.class, t));
+        assertNotEquals(0, post("/api/v1/forward/create", token, request).getIntValue("code"));
+    }
+
+    @Test
     void concurrentCreatesGetDistinctPorts() throws Exception {
         long t1 = tunnel("t1");
         String token = adminToken();

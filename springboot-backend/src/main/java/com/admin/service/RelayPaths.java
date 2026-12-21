@@ -117,13 +117,18 @@ public class RelayPaths {
             throw new RequestRejectedException("主入口或主出口与链路不匹配");
     }
 
+    private List<Hop> endpoints(Tunnel tunnel) {
+        var entry = new Hop(List.of(tunnel.getInNodeId()), "fifo", null, false);
+        return tunnel.getType() == 1 ? List.of(entry)
+                : List.of(entry, new Hop(List.of(tunnel.getOutNodeId()), "fifo", null, false));
+    }
+
+    public List<Hop> route(Tunnel tunnel) {
+        return managed(tunnel) ? load(tunnel.getId()) : endpoints(tunnel);
+    }
+
     public void save(Tunnel tunnel) {
-        List<Hop> hops = tunnel.getHops();
-        if (!managed(tunnel)) {
-            hops = new ArrayList<>();
-            hops.add(new Hop(List.of(tunnel.getInNodeId()), "fifo", null, false));
-            if (tunnel.getType() == 2) hops.add(new Hop(List.of(tunnel.getOutNodeId()), "fifo", null, false));
-        }
+        var hops = managed(tunnel) ? tunnel.getHops() : endpoints(tunnel);
         jdbc.update("DELETE FROM chain_tunnel WHERE tunnel_id=?", tunnel.getId());
         for (int i = 0; i < hops.size(); i++) {
             Hop hop = hops.get(i);
@@ -172,9 +177,76 @@ public class RelayPaths {
         return managed(t) ? load(t.getId()).getFirst().nodes : List.of(t.getInNodeId());
     }
 
-    public List<Integer> used(long node, Long exclude) {
-        return jdbc.queryForList("SELECT port FROM forward_port WHERE node_id=? AND forward_id<>?", Integer.class,
-                node, exclude == null ? 0 : exclude);
+    private record Binding(long node, int port) {}
+    private final Map<Long,Set<Integer>> reserved = new HashMap<>();
+
+    public final class Reservation implements AutoCloseable {
+        private final List<Binding> bindings = new ArrayList<>();
+        private Integer exit;
+        private boolean released;
+
+        private final boolean replacing;
+
+        private Reservation(boolean replacing) { this.replacing = replacing; }
+
+        public int entry() { return bindings.getFirst().port; }
+        public Integer exit() { return exit; }
+
+        @Override
+        public void close() {
+            synchronized (reserved) {
+                if (released) return;
+                released = true;
+                for (var binding : bindings) {
+                    var held = reserved.get(binding.node);
+                    held.remove(binding.port);
+                    if (held.isEmpty()) reserved.remove(binding.node);
+                }
+            }
+        }
+    }
+
+    private BitSet available(long nodeId, long exclude) {
+        Node node = nodes.selectById(nodeId);
+        if (node == null) throw new RequestRejectedException("节点不存在");
+        var ports = allowed(node);
+        reserved.getOrDefault(nodeId, Set.of()).forEach(ports::clear);
+        jdbc.query("""
+                SELECT port FROM forward_port WHERE node_id=? AND forward_id<>?
+                UNION ALL SELECT f.in_port FROM `forward` f JOIN tunnel t ON t.id=f.tunnel_id
+                    WHERE t.in_node_id=? AND f.id<>?
+                UNION ALL SELECT f.out_port FROM `forward` f JOIN tunnel t ON t.id=f.tunnel_id
+                    WHERE t.out_node_id=? AND f.id<>? AND f.out_port IS NOT NULL
+                """, rs -> { ports.clear(rs.getInt(1)); }, nodeId, exclude, nodeId, exclude, nodeId, exclude);
+        return ports;
+    }
+
+    public Reservation reserve(Tunnel tunnel, Integer requested, Forward previous) {
+        if (previous != null && previous.getTunnelId().longValue() == tunnel.getId()
+                && (requested == null || requested.equals(previous.getInPort()))) return null;
+        long exclude = previous == null ? 0 : previous.getId();
+        var hops = route(tunnel);
+        var allocation = new Reservation(previous != null);
+        var free = new HashMap<Long,BitSet>();
+        synchronized (reserved) {
+            for (var hop : hops) for (long node : hop.nodes()) {
+                boolean primary = allocation.bindings.isEmpty();
+                if (managed(tunnel) && previous != null && !primary) {
+                    allocation.exit = previous.getOutPort();
+                    continue;
+                }
+                var ports = free.computeIfAbsent(node, id -> available(id, exclude));
+                int port = primary && requested != null ? requested : ports.nextSetBit(1);
+                if (port <= 0 || !ports.get(port)) throw new RequestRejectedException(primary && requested != null
+                        ? "指定的入口端口 " + requested + " 已被占用或不在允许范围内" : "节点 " + node + " 端口已用完");
+                ports.clear(port);
+                allocation.bindings.add(new Binding(node, port));
+                if (hop != hops.getFirst() && hop == hops.getLast() && node == hop.nodes().getFirst()) allocation.exit = port;
+            }
+            for (var binding : allocation.bindings)
+                reserved.computeIfAbsent(binding.node, id -> new HashSet<>()).add(binding.port);
+        }
+        return allocation;
     }
 
     public Map<Long,Integer> ports(long id) {
@@ -193,20 +265,12 @@ public class RelayPaths {
     }
 
     @Transactional
-    public void rebind(Forward forward, Tunnel tunnel, Map<Long,Integer> extra) {
-        jdbc.update("DELETE FROM forward_port WHERE forward_id=?", forward.getId());
-        bind(forward, tunnel, extra);
-    }
-
-    @Transactional
-    public void bind(Forward forward, Tunnel tunnel, Map<Long,Integer> extra) {
-        bind(forward, tunnel.getInNodeId(), forward.getInPort());
-        if (tunnel.getType() == 2) bind(forward, tunnel.getOutNodeId(), forward.getOutPort());
-        extra.forEach((node, port) -> bind(forward, node, port));
-    }
-
-    private void bind(Forward forward, long node, int port) {
-        jdbc.update("INSERT INTO forward_port(forward_id,node_id,port) VALUES (?,?,?)", forward.getId(), node, port);
+    public void bind(Forward forward, Reservation allocation) {
+        if (allocation == null) return;
+        if (allocation.replacing) jdbc.update("DELETE FROM forward_port WHERE forward_id=?", forward.getId());
+        for (var binding : allocation.bindings)
+            jdbc.update("INSERT INTO forward_port(forward_id,node_id,port) VALUES (?,?,?)",
+                    forward.getId(), binding.node, binding.port);
     }
 
     public void attach(List<ForwardWithTunnelDto> forwards, boolean admin) {
