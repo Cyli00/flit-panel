@@ -57,9 +57,10 @@ function expired(token: string | null) {
   if (window.location.pathname !== '/') window.location.replace('/');
 }
 
-async function post<T = any>(path: string, data: unknown = {}): Promise<ApiResponse<T>> {
+async function post<T = any>(path: string, data: unknown = {}, cancel?: AbortSignal): Promise<ApiResponse<T>> {
   const base = activeBase;
-  const signal = requests.signal;
+  const panelSignal = requests.signal;
+  const signal = cancel && AbortSignal.any ? AbortSignal.any([panelSignal, cancel]) : cancel ?? panelSignal;
   const failure = (msg: string, code = -1) => ({ code, msg, data: null as T });
   if (!base) return failure('请设置 HTTPS 面板地址，HTTP 仅支持本机回环地址');
   const owner = localStorage.getItem(ownerKey);
@@ -71,7 +72,7 @@ async function post<T = any>(path: string, data: unknown = {}): Promise<ApiRespo
     return failure('请重新登录', 401);
   }
   const changed = () => {
-    if (signal.aborted) return true;
+    if (panelSignal.aborted || signal.aborted) return true;
     const current = localStorage.getItem('token');
     if (secured && !current) expired(null);
     return secured && current !== token;

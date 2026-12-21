@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Chip } from "@heroui/chip";
 import { Spinner } from "@heroui/spinner";
 import { DeleteIcon, EditIcon, PlusIcon } from "@/components/icons";
@@ -22,10 +22,13 @@ export type Policy = {
   warning: boolean;
 };
 
-type Draft = Pick<Policy, "mode" | "minutes" | "name" | "poolSize" | "text"> & Partial<Pick<Policy, "id" | "revision">>;
+type Draft = Pick<Policy, "mode" | "name" | "text"> & Partial<Pick<Policy, "id" | "revision">> & {
+  minutes: number | string;
+  poolSize: number | string;
+};
 
 const initial: Draft = { name: "", mode: "random", poolSize: 5, minutes: 360, text: "" };
-export const listPolicies = () => Network.post<Policy[]>("/padding/list");
+export const listPolicies = (signal?: AbortSignal) => Network.post<Policy[]>("/padding/list", {}, signal);
 
 const modes: Record<string, string> = { random: "随机生成", pool: "策略池", custom: "自定义" };
 
@@ -35,6 +38,39 @@ export function PaddingEditor({ policies, onChange }: { policies: Policy[]; onCh
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState<{ action: "delete" | "save"; item: Draft }>();
 
+  const [refresh, setRefresh] = useState(0);
+  const [listing, setListing] = useState(false);
+  const [polling, setPolling] = useState(false);
+  const pending = policies.some(policy => policy.pending > 0);
+  const editing = !!form || !!confirm;
+
+  useEffect(() => {
+    if (!open || busy || editing) return;
+    const controller = new AbortController();
+    let timer: number | undefined;
+    const refreshList = async (remaining: number) => {
+      const result = await listPolicies(controller.signal);
+      if (controller.signal.aborted) return;
+      setListing(false);
+      if (result.code !== 0) {
+        setPolling(false);
+        toast.error(result.msg || "策略加载失败");
+        return;
+      }
+      const items = result.data || [];
+      onChange(items);
+      const retry = remaining > 0 && items.some(policy => policy.pending > 0);
+      setPolling(retry);
+      if (retry) timer = window.setTimeout(() => void refreshList(remaining - 1), 2500);
+    };
+    setListing(true);
+    void refreshList(5);
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [open, refresh, busy, editing, onChange]);
+
   const close = () => {
     if (busy) return;
     setConfirm(undefined);
@@ -42,7 +78,7 @@ export function PaddingEditor({ policies, onChange }: { policies: Policy[]; onCh
     setOpen(false);
   };
 
-  const request = async (action: "save" | "rotate" | "delete" | "list", item?: Draft) => {
+  const request = async (action: "save" | "rotate" | "delete", item: Draft) => {
     if (busy) return;
     setBusy(true);
     try {
@@ -54,19 +90,27 @@ export function PaddingEditor({ policies, onChange }: { policies: Policy[]; onCh
           return;
         }
       }
-      const body = action === "save" ? item : { id: item?.id, revision: item?.revision };
+      const body = action === "save" ? {
+        ...item, minutes: item.mode === "custom" ? 0 : Number(item.minutes),
+        poolSize: item.mode === "pool" ? Number(item.poolSize) : undefined
+      } : { id: item.id, revision: item.revision };
       const response = await Network.post<Policy[]>("/padding/" + action, body);
       setConfirm(undefined);
       if (response.code !== 0) return toast.error(response.msg);
       onChange(response.data || []);
       setForm(undefined);
-      if (action !== "list") toast.success(action === "delete" ? "策略已删除" : action === "rotate" ? "策略已轮换" : "策略已保存");
+      toast.success(action === "delete" ? "策略已删除" : action === "rotate" ? "策略已轮换" : "策略已保存");
     } catch {
       toast.error("策略请求失败，请刷新查看");
     } finally {
       setBusy(false);
     }
   };
+
+  const validNumber = (value: string | number, min: number, max: number) =>
+    /^\d+$/.test(String(value)) && Number(value) >= min && Number(value) <= max;
+  const valid = form && form.name.trim() && (form.mode === "custom" ? form.text.trim()
+    : validNumber(form.minutes, 0, 525600) && (form.mode !== "pool" || validNumber(form.poolSize, 2, 20)));
 
   const deleting = confirm?.action === "delete";
   const heading = confirm ? (deleting ? "删除策略" : "确认分片规则")
@@ -75,7 +119,7 @@ export function PaddingEditor({ policies, onChange }: { policies: Policy[]; onCh
   return (
     <>
       <Button size="sm" variant="flat"
-        onPress={() => { setOpen(true); void request("list"); }}>
+        onPress={() => setOpen(true)}>
         Padding 策略
       </Button>
       <Modal isOpen={open} onClose={close} isDismissable={!busy} isKeyboardDismissDisabled={busy}
@@ -96,7 +140,7 @@ export function PaddingEditor({ policies, onChange }: { policies: Policy[]; onCh
                 <Select variant="bordered" label="策略模式" selectedKeys={[form.mode]} disallowEmptySelection
                   isDisabled={busy} onSelectionChange={keys => {
                     const mode = String(Array.from(keys)[0]);
-                    if (modes[mode]) setForm({ ...form, mode, minutes: mode === "custom" ? 0 : form.minutes });
+                    if (modes[mode]) setForm({ ...form, mode });
                   }}>
                   {Object.entries(modes).map(([key, label]) => <SelectItem key={key}>{label}</SelectItem>)}
                 </Select>
@@ -109,19 +153,19 @@ export function PaddingEditor({ policies, onChange }: { policies: Policy[]; onCh
                     {form.mode === "pool" && (
                       <Input variant="bordered" type="number" min={2} max={20} label="策略池大小"
                         description="可选 2–20 个策略" isDisabled={busy} value={String(form.poolSize)}
-                        onValueChange={v => setForm({ ...form, poolSize: Number(v) })} />
+                        onValueChange={v => setForm({ ...form, poolSize: v })} />
                     )}
                     <Input variant="bordered" label="自动轮换间隔" type="number" isDisabled={busy}
                       endContent={<span className="text-sm text-default-500">分钟</span>}
                       description="填 0 关闭自动轮换" min={0} max={525600} value={String(form.minutes)}
-                      onValueChange={v => setForm({ ...form, minutes: Number(v) })} />
+                      onValueChange={v => setForm({ ...form, minutes: v })} />
                   </div>
                 )}
                 {form.id && <p className="text-sm text-default-500">保存后会更新已绑定链路的策略。</p>}
               </div>
             ) : policies.length === 0 ? (
               <div className="rounded-xl border border-divider px-4 py-10 text-center">
-                {busy ? <Spinner size="sm" /> : (
+                {listing ? <Spinner size="sm" /> : (
                   <>
                     <h3 className="font-semibold">暂无 Padding 策略</h3>
                     <p className="mt-1 text-sm text-default-500">新增策略后，可在多跳链路中为每一跳选择 PTLS。</p>
@@ -130,6 +174,9 @@ export function PaddingEditor({ policies, onChange }: { policies: Policy[]; onCh
               </div>
             ) : (
               <div className="grid gap-4 sm:grid-cols-2">
+                {pending && <p className="text-sm text-default-500 sm:col-span-2">
+                  {polling || listing ? "正在等待节点确认，状态将自动刷新。" : "仍有节点未确认，重连后会补发。可手动刷新查看。"}
+                </p>}
                 {policies.map(item => (
                   <section className="flex min-w-0 flex-col gap-3 rounded-xl border border-divider p-3 shadow-sm" key={item.id}>
                     <div className="flex items-center justify-between gap-2">
@@ -178,12 +225,12 @@ export function PaddingEditor({ policies, onChange }: { policies: Policy[]; onCh
             ) : form ? (
               <>
                 <Button variant="light" isDisabled={busy} onPress={() => setForm(undefined)}>取消</Button>
-                <Button color="primary" isLoading={busy} isDisabled={!form.name.trim()}
+                <Button color="primary" isLoading={busy} isDisabled={!valid}
                   onPress={() => void request("save", form)}>保存</Button>
               </>
             ) : (
               <>
-                <Button variant="light" isLoading={busy} onPress={() => void request("list")}>刷新</Button>
+                <Button variant="light" isLoading={listing} isDisabled={busy} onPress={() => setRefresh(n => n + 1)}>刷新</Button>
                 <Button color="primary" isDisabled={busy} startContent={<PlusIcon className="h-4 w-4" />}
                   onPress={() => setForm(initial)}>新增策略</Button>
               </>
