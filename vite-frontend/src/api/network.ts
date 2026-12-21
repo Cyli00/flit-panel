@@ -52,8 +52,8 @@ export function reinitializeBaseURL() {
 
 reinitializeBaseURL();
 
-function expired() {
-  clearSession();
+function expired(token: string | null) {
+  if (token && token === localStorage.getItem('token')) clearSession();
   if (window.location.pathname !== '/') window.location.replace('/');
 }
 
@@ -65,23 +65,32 @@ async function post<T = any>(path: string, data: unknown = {}): Promise<ApiRespo
   const owner = localStorage.getItem(ownerKey);
   const token = localStorage.getItem('token');
   const bound = owner === base || (!owner && !isWebViewFunc() && base === panelApiBase(window.location.origin));
-  const authorized = token && bound && !publicRequests.has(path);
-  const changed = () => signal.aborted || (authorized && localStorage.getItem('token') !== token);
+  const secured = !publicRequests.has(path);
+  if (secured && (!token || !bound)) {
+    expired(null);
+    return failure('请重新登录', 401);
+  }
+  const changed = () => {
+    if (signal.aborted) return true;
+    const current = localStorage.getItem('token');
+    if (secured && !current) expired(null);
+    return secured && current !== token;
+  };
   try {
     const response = await axios.post<ApiResponse<T>>(path, data, {
       baseURL: base,
       timeout: 30000,
       signal,
-      headers: authorized ? { Authorization: token } : {}
+      headers: secured && token ? { Authorization: token } : {}
     });
     if (changed()) return failure('面板或会话已切换');
     const result = response.data;
-    if (authorized && result.code === 401) expired();
+    if (secured && result.code === 401) expired(token);
     return result;
   } catch (error) {
     if (changed()) return failure('面板或会话已切换');
-    if (authorized && axios.isAxiosError(error) && error.response?.status === 401) {
-      expired();
+    if (secured && axios.isAxiosError(error) && error.response?.status === 401) {
+      expired(token);
       return failure('登录已过期', 401);
     }
     return failure('无法访问面板，请检查网络与可信来源设置');
