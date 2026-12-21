@@ -34,8 +34,8 @@ func relayCertificate(t *testing.T, n int64) *tls.Certificate {
 	return &tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}
 }
 
-func TestRelayResumption(t *testing.T) {
-	var denied atomic.Bool
+func relayPeers(t *testing.T, denied *atomic.Bool) (*Client, *Client, []*tls.Certificate) {
+	t.Helper()
 	panel := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if denied.Load() || r.URL.Path != "/agent/peer" {
 			w.WriteHeader(http.StatusForbidden)
@@ -43,7 +43,7 @@ func TestRelayResumption(t *testing.T) {
 		}
 		w.Write([]byte("ok"))
 	}))
-	defer panel.Close()
+	t.Cleanup(panel.Close)
 	roots := x509.NewCertPool()
 	certs := []*tls.Certificate{relayCertificate(t, 1), relayCertificate(t, 2), relayCertificate(t, 3)}
 	for _, cert := range certs {
@@ -55,18 +55,26 @@ func TestRelayResumption(t *testing.T) {
 		c.config.Address = strings.TrimPrefix(panel.URL, "https://")
 		return c
 	}
-	client, server := endpoint(certs[0]), endpoint(certs[1])
+	return endpoint(certs[0]), endpoint(certs[1]), certs
+}
+
+func relayConfig(t *testing.T, c *Client, name string, exit bool, transport string) *tls.Config {
+	t.Helper()
 	previous := Management()
 	defer SetManagement(previous)
-	makeConfig := func(c *Client, name string, exit bool) *tls.Config {
-		SetManagement(c)
-		cfg, err := RelayTLS(name, exit, "ptls")
-		if err != nil {
-			t.Fatal(err)
-		}
-		return cfg
+	SetManagement(c)
+	cfg, err := RelayTLS(name, exit, transport)
+	if err != nil {
+		t.Fatal(err)
 	}
-	cc, sc := makeConfig(client, "node-1_2_0", false), makeConfig(server, "1_2_0_tls", true)
+	return cfg
+}
+
+func TestRelayResumption(t *testing.T) {
+	var denied atomic.Bool
+	client, server, certs := relayPeers(t, &denied)
+	cc := relayConfig(t, client, "node-1_2_0", false, "ptls")
+	sc := relayConfig(t, server, "1_2_0_tls", true, "ptls")
 	connect := func(cfg *tls.Config, wantResume, wantSuccess bool) {
 		t.Helper()
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -109,5 +117,5 @@ func TestRelayResumption(t *testing.T) {
 	denied.Store(true)
 	connect(sc, false, false)
 	denied.Store(false)
-	connect(makeConfig(server, "2_2_0_tls", true), false, false)
+	connect(relayConfig(t, server, "2_2_0_tls", true, "ptls"), false, false)
 }

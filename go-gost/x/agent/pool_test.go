@@ -2,9 +2,6 @@ package agent
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
-	"errors"
 	"io"
 	"net"
 	"sync/atomic"
@@ -32,17 +29,10 @@ func (d *countingDialer) Dial(ctx context.Context, network, addr string) (net.Co
 
 func TestPoolTransfers(t *testing.T) {
 	const service = "1_2_0_tls"
-	cert := relayCertificate(t, 8)
-	roots := x509.NewCertPool()
-	roots.AddCert(cert.Leaf)
 	var denied atomic.Bool
-	server := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{*cert}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots, VerifyConnection: func(tls.ConnectionState) error {
-		if denied.Load() {
-			return errors.New("revoked")
-		}
-		return nil
-	}}
-	client := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{*cert}, RootCAs: roots, ServerName: relayName, VerifyConnection: func(tls.ConnectionState) error { return nil }}
+	entry, exit, _ := relayPeers(t, &denied)
+	server := relayConfig(t, exit, service, true, ptls.PoolProtocol)
+	client := relayConfig(t, entry, "node-1_2_0", false, ptls.PoolProtocol)
 	md := metadata.NewMetadata(map[string]any{"scheme": "stop=3\n0=110-150\n1=200-250\n2=90-120"})
 	ln := registry.ListenerRegistry().Get(ptls.PoolProtocol)(listener.AddrOption("127.0.0.1:0"), listener.ServiceOption(service), listener.TLSConfigOption(server))
 	if err := ln.Init(md); err != nil {

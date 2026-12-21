@@ -48,6 +48,7 @@ import java.sql.Statement;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
+import static org.awaitility.Awaitility.await;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -202,6 +203,12 @@ class PanelIT {
         return JSON.parseObject(resp);
     }
 
+    private JSONObject postOk(String path, String token, Object body) {
+        JSONObject result = post(path, token, body);
+        assertEquals(0, result.getInteger("code"), result.getString("msg"));
+        return result;
+    }
+
     private String login(String user, String pwd) {
         Map<String, Object> b = new HashMap<>();
         b.put("username", user);
@@ -332,7 +339,7 @@ class PanelIT {
     void tokenStopsWorkingWhenUserIsDisabled() throws Exception {
         long u = user("to-disable", md5("Passw0rd!"), 100, 0);
         String token = login("to-disable", "Passw0rd!");
-        assertEquals(0, post("/api/v1/user/package", token, "{}").getIntValue("code"));
+        postOk("/api/v1/user/package", token, "{}");
         jdbc.update("UPDATE `user` SET status=0 WHERE id=?", u);
         assertEquals(401, post("/api/v1/user/package", token, "{}").getIntValue("code"));
     }
@@ -346,7 +353,7 @@ class PanelIT {
         b.put("currentPassword", "Passw0rd!");
         b.put("newPassword", "N3w-passw0rd");
         b.put("confirmPassword", "N3w-passw0rd");
-        assertEquals(0, post("/api/v1/user/updatePassword", token, b).getIntValue("code"));
+        postOk("/api/v1/user/updatePassword", token, b);
         assertEquals(401, post("/api/v1/user/package", token, "{}").getIntValue("code"));
         assertNull(login("changer", "Passw0rd!"));
         assertNotNull(login("changer", "N3w-passw0rd"));
@@ -525,7 +532,7 @@ class PanelIT {
         assertEquals(account, jdbc.queryForObject("SELECT user_id FROM forward WHERE id=?", Long.class, id));
         assertEquals("f10001", jdbc.queryForObject("SELECT name FROM forward WHERE id=?", String.class, id));
         request.put("userId", account);
-        assertEquals(0, post("/api/v1/forward/update", adminToken(), request).getIntValue("code"));
+        postOk("/api/v1/forward/update", adminToken(), request);
         assertEquals("different", jdbc.queryForObject("SELECT name FROM forward WHERE id=?", String.class, id));
     }
 
@@ -837,8 +844,7 @@ class PanelIT {
     }
 
     private String invitation(long id) {
-        JSONObject response = post("/api/v1/node/install", adminToken(), Map.of("id", id));
-        assertEquals(0, response.getIntValue("code"), response.getString("msg"));
+        JSONObject response = postOk("/api/v1/node/install", adminToken(), Map.of("id", id));
         String command = response.getString("data");
         return command.split("printf '%s' '")[1].split("'")[0];
     }
@@ -872,26 +878,28 @@ class PanelIT {
         }
     }
 
-    private void offline(long id) throws InterruptedException {
-        for (int i = 0; i < 80; i++) {
-            if (jdbc.queryForObject("SELECT status FROM node WHERE id=?", Integer.class, id) == 0) {
-                return;
-            }
-            Thread.sleep(100);
-        }
-        fail("面板未确认旧节点进程下线");
+    private void offline(long id) {
+        await("面板确认旧节点进程下线").pollInterval(Duration.ofMillis(100)).atMost(Duration.ofSeconds(8))
+                .until(() -> jdbc.queryForObject("SELECT status FROM node WHERE id=?", Integer.class, id) == 0);
     }
 
-    private void online(long id, LiveAgent process, String version) throws Exception {
-        for (int i = 0; i < 80; i++) {
+    private void online(long id, LiveAgent process, String version) {
+        await("真实节点上线 " + version).pollInterval(Duration.ofMillis(150)).atMost(Duration.ofSeconds(12)).until(() -> {
             process.assertRunning();
-            if (jdbc.queryForObject("SELECT count(*) FROM node WHERE id=? AND status=1 AND version=?",
-                    Integer.class, id, version) == 1) {
-                return;
-            }
-            Thread.sleep(150);
-        }
-        fail("真实节点未按期上线 " + version);
+            return jdbc.queryForObject("SELECT count(*) FROM node WHERE id=? AND status=1 AND version=?",
+                    Integer.class, id, version) == 1;
+        });
+    }
+
+    private void migrate(long id, LiveAgent agent) throws Exception {
+        agent.migrate(invitation(id));
+        online(id, agent, "1.3.0");
+    }
+
+    private void enroll(long id, LiveAgent agent, java.nio.file.Path temp) throws Exception {
+        agent.cli(temp, invitation(id), true, "-enroll");
+        agent.start(false);
+        online(id, agent, "1.3.0");
     }
 
     @org.junit.jupiter.params.ParameterizedTest
@@ -914,9 +922,8 @@ class PanelIT {
             exit.start(true);
             online(in, entry, "1.2.4");
             online(out, exit, "1.2.4");
-            JSONObject created = post("/api/v1/forward/create", adminToken(), Map.of(
+            postOk("/api/v1/forward/create", adminToken(), Map.of(
                     "name", "mixed", "tunnelId", t, "inPort", 18000, "remoteAddr", "127.0.0.1:" + echo.getLocalPort()));
-            assertEquals(0, created.getIntValue("code"), created.getString("msg"));
             LiveAgent.tcpRoundTrip(18000, echo);
             LiveAgent.udpRoundTrip(18000, udp);
             LiveAgent first = entryFirst ? entry : exit;
@@ -925,9 +932,8 @@ class PanelIT {
             long secondId = entryFirst ? out : in;
             Long forwardId = jdbc.queryForObject("SELECT id FROM forward WHERE tunnel_id=?", Long.class, t);
             int exitPort = jdbc.queryForObject("SELECT out_port FROM forward WHERE id=?", Integer.class, forwardId);
-            assertEquals(0, post("/api/v1/forward/pause", adminToken(), Map.of("id", forwardId)).getIntValue("code"));
-            first.migrate(invitation(firstId));
-            online(firstId, first, "1.3.0");
+            postOk("/api/v1/forward/pause", adminToken(), Map.of("id", forwardId));
+            migrate(firstId, first);
             first.check(true);
             Map<String, Object> switchRequest = Map.of("id", t, "protocol", "tls");
             assertNotEquals(0, post("/api/v1/tunnel/secure", adminToken(), switchRequest).getIntValue("code"));
@@ -937,11 +943,10 @@ class PanelIT {
             try (var udpProbe = new java.net.DatagramSocket(18000)) {
                 assertEquals(18000, udpProbe.getLocalPort());
             }
-            assertEquals(0, post("/api/v1/forward/resume", adminToken(), Map.of("id", forwardId)).getIntValue("code"));
+            postOk("/api/v1/forward/resume", adminToken(), Map.of("id", forwardId));
             LiveAgent.tcpRoundTrip(18000, echo);
             LiveAgent.udpRoundTrip(18000, udp);
-            second.migrate(invitation(secondId));
-            online(secondId, second, "1.3.0");
+            migrate(secondId, second);
             LiveAgent.tcpRoundTrip(18000, echo);
             LiveAgent.udpRoundTrip(18000, udp);
             String old = "http://127.0.0.1:" + LEGACY_PORT + "/flow/config?secret=" + inSecret;
@@ -951,8 +956,8 @@ class PanelIT {
                 Thread.sleep(200);
             }
             assertEquals(2, jdbc.queryForObject("SELECT COUNT(*) FROM flow_receipt WHERE forward_id=?", Integer.class, forwardId));
-            assertEquals(0, post("/api/v1/forward/pause", adminToken(), Map.of("id", forwardId)).getIntValue("code"));
-            assertEquals(0, post("/api/v1/forward/resume", adminToken(), Map.of("id", forwardId)).getIntValue("code"));
+            postOk("/api/v1/forward/pause", adminToken(), Map.of("id", forwardId));
+            postOk("/api/v1/forward/resume", adminToken(), Map.of("id", forwardId));
             LiveAgent.tcpRoundTrip(18000, echo);
             if (entryFirst) {
                 long missing = forward(1, t, 18009);
@@ -962,16 +967,15 @@ class PanelIT {
                 jdbc.update("DELETE FROM forward WHERE id=?", missing);
             }
             if (!entryFirst) {
-                assertEquals(0, post("/api/v1/forward/pause", adminToken(), Map.of("id", forwardId)).getIntValue("code"));
+                postOk("/api/v1/forward/pause", adminToken(), Map.of("id", forwardId));
             }
-            JSONObject transition = post("/api/v1/tunnel/secure", adminToken(), switchRequest);
-            assertEquals(0, transition.getIntValue("code"), transition.getString("msg"));
+            postOk("/api/v1/tunnel/secure", adminToken(), switchRequest);
             assertEquals("flit-tls", jdbc.queryForObject("SELECT protocol FROM tunnel WHERE id=?", String.class, t));
-            assertEquals(0, post("/api/v1/tunnel/secure", adminToken(), switchRequest).getIntValue("code"));
+            postOk("/api/v1/tunnel/secure", adminToken(), switchRequest);
             if (!entryFirst) {
                 LiveAgent.assertPortClosed(18000);
                 LiveAgent.assertPortClosed(exitPort);
-                assertEquals(0, post("/api/v1/forward/resume", adminToken(), Map.of("id", forwardId)).getIntValue("code"));
+                postOk("/api/v1/forward/resume", adminToken(), Map.of("id", forwardId));
             }
             LiveAgent.tcpRoundTrip(18000, echo);
             LiveAgent.udpRoundTrip(18000, udp);
@@ -988,13 +992,12 @@ class PanelIT {
             String bundle = invitation(nodeId);
             byte[] authority = Base64.getDecoder().decode(JSON.parseObject(Base64.getDecoder().decode(bundle)).getString("ca"));
             LiveAgent.rejectsMissingCertificate(exitPort, forwardId + "_1_0", authority);
-            JSONObject added = post("/api/v1/forward/create", adminToken(), Map.of(
+            postOk("/api/v1/forward/create", adminToken(), Map.of(
                     "name", "verified", "tunnelId", t, "inPort", 18001, "remoteAddr", "127.0.0.1:" + echo.getLocalPort()));
-            assertEquals(0, added.getIntValue("code"), added.getString("msg"));
             LiveAgent.tcpRoundTrip(18001, echo);
             LiveAgent.udpRoundTrip(18001, udp);
             first.renew();
-            assertEquals(0, post("/api/v1/node/revoke", adminToken(), Map.of("id", firstId)).getIntValue("code"));
+            postOk("/api/v1/node/revoke", adminToken(), Map.of("id", firstId));
             first.check(false);
             second.check(true);
             second.close();
@@ -1025,9 +1028,8 @@ class PanelIT {
         String viewer = login("viewer","Passw0rd!");
         assertEquals(403,post("/api/v1/padding/list",viewer,Map.of()).getIntValue("code"));
         String token = adminToken();
-        assertEquals(0,post("/api/v1/padding/validate",token,Map.of("text","stop=1\n0=10-20")).getIntValue("code"));
-        var reply = post("/api/v1/padding/save",token,Map.of("name","auto","mode","random","minutes",1));
-        assertEquals(0,reply.getIntValue("code"),reply.getString("msg"));
+        postOk("/api/v1/padding/validate",token,Map.of("text","stop=1\n0=10-20"));
+        var reply = postOk("/api/v1/padding/save",token,Map.of("name","auto","mode","random","minutes",1));
         var policy = reply.getJSONArray("data").getJSONObject(0);
         long id = policy.getLongValue("id");
         long revision = policy.getLongValue("revision");
@@ -1044,21 +1046,17 @@ class PanelIT {
     }
 
     private JSONObject rotate(String token, JSONObject policy) {
-        var reply = post("/api/v1/padding/rotate", token, Map.of("id", policy.getLong("id"), "revision", policy.getLong("revision")));
-        assertEquals(0, reply.getIntValue("code"), reply.getString("msg"));
+        var reply = postOk("/api/v1/padding/rotate", token, Map.of("id", policy.getLong("id"), "revision", policy.getLong("revision")));
         JSONObject next = reply.getJSONArray("data").getJSONObject(0);
         assertNotEquals(policy.getString("md5"), next.getString("md5"));
         return next;
     }
 
     private void awaitPadding(java.nio.file.Path directory, String text) throws Exception {
-        for (int n = 0; n < 150; n++) {
-            String saved = java.nio.file.Files.readString(directory.resolve("gost.json"));
-            if (JSON.parseObject(saved).getJSONArray("services").getJSONObject(0).getJSONObject("listener")
-                    .getJSONObject("metadata").getString("scheme").equals(text)) return;
-            Thread.sleep(100);
-        }
-        fail("节点未持久化策略");
+        await("节点持久化策略").atMost(Duration.ofSeconds(15)).until(() ->
+                JSON.parseObject(java.nio.file.Files.readString(directory.resolve("gost.json")))
+                        .getJSONArray("services").getJSONObject(0).getJSONObject("listener")
+                        .getJSONObject("metadata").getString("scheme").equals(text));
     }
 
     @org.junit.jupiter.params.ParameterizedTest
@@ -1079,8 +1077,7 @@ class PanelIT {
                 agents.add(agent);
                 agent.start(true);
                 online(ids[i], agent, "1.2.4");
-                agent.migrate(invitation(ids[i]));
-                online(ids[i], agent, "1.3.0");
+                migrate(ids[i], agent);
             }
             String token = adminToken();
             var capabilities = inboundNode(token, "hop0");
@@ -1088,8 +1085,7 @@ class PanelIT {
             assertTrue(capabilities.getBooleanValue("ptlsPool"));
             JSONObject policy = null;
             if (padded) {
-                var saved = post("/api/v1/padding/save", token, Map.of("name","test","mode","pool","poolSize",3,"minutes",0));
-                assertEquals(0, saved.getIntValue("code"), saved.getString("msg"));
+                var saved = postOk("/api/v1/padding/save", token, Map.of("name","test","mode","pool","poolSize",3,"minutes",0));
                 policy = saved.getJSONArray("data").getJSONObject(0);
             }
             var groups = java.util.List.of(
@@ -1098,22 +1094,20 @@ class PanelIT {
                            : Map.of("nodes", java.util.List.of(ids[2], ids[3]), "strategy", "fifo"),
                     Map.of("nodes", java.util.List.of(ids[4]), "strategy", "round"),
                     Map.of("nodes", java.util.List.of(ids[5], ids[6]), "strategy", "rand"));
-            var tunnel = post("/api/v1/tunnel/create", token, Map.of("name","path","type",2,"flow",1,
+            postOk("/api/v1/tunnel/create", token, Map.of("name","path","type",2,"flow",1,
                     "inNodeId",ids[0],"outNodeId",ids[5],"protocol","flit-tls","hops",groups));
-            assertEquals(0, tunnel.getIntValue("code"), tunnel.getString("msg"));
             long t = jdbc.queryForObject("SELECT id FROM tunnel WHERE name='path'", Long.class);
             var rename = new java.util.HashMap<String,Object>(Map.of("id",t,"name","renamed","flow",1,
                     "protocol","flit-path","interfaceName",""));
             for (String protocol : java.util.List.of("tcp", "udp"))
                 rename.put(protocol + "ListenAddr", jdbc.queryForObject("SELECT " + protocol + "_listen_addr FROM tunnel WHERE id=?", String.class, t));
-            assertEquals(0, post("/api/v1/tunnel/update",token,rename).getIntValue("code"));
+            postOk("/api/v1/tunnel/update",token,rename);
             rename.put("interfaceName", "eth9");
             assertNotEquals(0, post("/api/v1/tunnel/update",token,rename).getIntValue("code"));
             String address = "127.0.0.1:" + echo.getLocalPort();
             assertNotEquals(0, post("/api/v1/forward/create", token, Map.of("name","gap","tunnelId",t,
                     "inPort",19002,"remoteAddr",address)).getIntValue("code"));
-            var created = post("/api/v1/forward/create", token, Map.of("name","path","tunnelId",t,"remoteAddr",address));
-            assertEquals(0, created.getIntValue("code"), created.getString("msg"));
+            postOk("/api/v1/forward/create", token, Map.of("name","path","tunnelId",t,"remoteAddr",address));
             long id = jdbc.queryForObject("SELECT id FROM forward WHERE tunnel_id=?", Long.class,t);
             assertEquals(200,authorize(ids[0],ids[2],id,padded,reuse));
             if (padded) assertEquals(403,authorize(ids[0],ids[2],id,true,!reuse));
@@ -1121,8 +1115,7 @@ class PanelIT {
             assertEquals(403,authorize(ids[0],ids[5],id,false,false));
             assertEquals(403,authorize(ids[3],ids[2],id,padded,reuse));
             assertEquals(7, jdbc.queryForObject("SELECT COUNT(*) FROM forward_port WHERE forward_id=?", Integer.class,id));
-            var listing = post("/api/v1/forward/list",token,Map.of());
-            assertEquals(0,listing.getIntValue("code"),listing.getString("msg"));
+            var listing = postOk("/api/v1/forward/list",token,Map.of());
             var ports = listing.getJSONArray("data").getJSONObject(0).getJSONArray("ports");
             assertEquals(7, ports.size());
             assertEquals("hop2", ports.getJSONObject(2).getString("nodeName"));
@@ -1158,9 +1151,9 @@ class PanelIT {
                 }
             }
             var action = Map.of("id",id);
-            assertEquals(0, post("/api/v1/forward/pause", token, action).getIntValue("code"));
+            postOk("/api/v1/forward/pause", token, action);
             for (int i = 0; i < ids.length; i++) LiveAgent.assertPortClosed(19000 + i * 10);
-            assertEquals(0, post("/api/v1/forward/resume", token, action).getIntValue("code"));
+            postOk("/api/v1/forward/resume", token, action);
             agents.get(2).close();
             offline(ids[2]);
             if (padded) policy = rotate(token,policy);
@@ -1170,21 +1163,17 @@ class PanelIT {
             online(ids[2], agents.get(2), "1.3.0");
             if (padded) awaitPadding(temp.resolve("hop2"),policy.getString("text"));
             if (padded) {
-                for (int attempt = 0; attempt < 50; attempt++) {
-                    if (post("/api/v1/padding/list",token,Map.of()).getJSONArray("data").getJSONObject(0).getIntValue("pending") == 0) break;
-                    Thread.sleep(200);
-                }
-                assertEquals(0,post("/api/v1/padding/list",token,Map.of()).getJSONArray("data").getJSONObject(0).getIntValue("pending"));
+                await("等待下发确认").pollInSameThread().pollInterval(Duration.ofMillis(200)).atMost(Duration.ofSeconds(10))
+                        .until(() -> postOk("/api/v1/padding/list",token,Map.of()).getJSONArray("data")
+                                .getJSONObject(0).getIntValue("pending") == 0);
             }
-            var edit = post("/api/v1/forward/update",token,Map.of("id",id,"userId",1,"name","edit","tunnelId",t,
+            postOk("/api/v1/forward/update",token,Map.of("id",id,"userId",1,"name","edit","tunnelId",t,
                     "inPort",19005,"remoteAddr",address,"strategy","round"));
-            assertEquals(0,edit.getIntValue("code"),edit.getString("msg"));
             if (padded) assertEquals(0,post("/api/v1/padding/list",token,Map.of()).getJSONArray("data").getJSONObject(0).getIntValue("pending"));
             LiveAgent.assertPortClosed(19000);
             LiveAgent.tcpRoundTrip(19005,echo);
             LiveAgent.udpRoundTrip(19010,udp);
-            var diagnosis = post("/api/v1/tunnel/diagnose", token, Map.of("tunnelId",t));
-            assertEquals(0, diagnosis.getIntValue("code"), diagnosis.getString("msg"));
+            var diagnosis = postOk("/api/v1/tunnel/diagnose", token, Map.of("tunnelId",t));
             var checks = diagnosis.getJSONObject("data").getJSONArray("results");
             assertEquals(3,checks.size());
             int[] expected = {19020,19040,19050};
@@ -1192,26 +1181,24 @@ class PanelIT {
                 assertEquals(expected[i],checks.getJSONObject(i).getIntValue("targetPort"));
                 assertTrue(checks.getJSONObject(i).getBooleanValue("success"));
             }
-            assertEquals(0, post("/api/v1/forward/delete", token, action).getIntValue("code"));
+            postOk("/api/v1/forward/delete", token, action);
             LiveAgent.assertPortClosed(19005);
             for (int i = 0; i < ids.length; i++) LiveAgent.assertPortClosed(19000 + i * 10);
             if (!padded) {
                 long owner = user("grant-owner", md5("Passw0rd!"), 100, 0);
                 long grant = userTunnel(owner,t,100,0);
                 var userToken = login("grant-owner", "Passw0rd!");
-                var rule = post("/api/v1/speed-limit/create",token,Map.of("name","cap","speed",100,
+                postOk("/api/v1/speed-limit/create",token,Map.of("name","cap","speed",100,
                         "tunnelId",t,"tunnelName","renamed"));
-                assertEquals(0,rule.getIntValue("code"),rule.getString("msg"));
                 long cap = jdbc.queryForObject("SELECT id FROM speed_limit WHERE tunnel_id=?",Long.class,t);
-                var added = post("/api/v1/forward/create",userToken,Map.of("name","limited","tunnelId",t,"remoteAddr",address));
-                assertEquals(0,added.getIntValue("code"),added.getString("msg"));
+                postOk("/api/v1/forward/create",userToken,Map.of("name","limited","tunnelId",t,"remoteAddr",address));
                 var key = Map.of("id",jdbc.queryForObject("SELECT id FROM forward WHERE user_id=?",Long.class,owner));
-                assertEquals(0,post("/api/v1/forward/pause",userToken,key).getIntValue("code"));
+                postOk("/api/v1/forward/pause",userToken,key);
                 var update = new java.util.HashMap<String,Object>(Map.of("id",grant,"flow",100,"num",8,
                         "flowResetTime",1,"expTime",FAR_FUTURE,"status",1,"speedId",cap));
-                assertEquals(0,post("/api/v1/tunnel/user/update",token,update).getIntValue("code"));
+                postOk("/api/v1/tunnel/user/update",token,update);
                 for (int i = 0; i < ids.length; i++) LiveAgent.assertPortClosed(19000 + i * 10);
-                assertEquals(0,post("/api/v1/forward/resume",userToken,key).getIntValue("code"));
+                postOk("/api/v1/forward/resume",userToken,key);
                 for (int i : java.util.List.of(0,1)) {
                     LiveAgent.tcpRoundTrip(19000 + i * 10,echo);
                     var services = JSON.parseObject(java.nio.file.Files.readString(temp.resolve("hop"+i+"/gost.json"))).getJSONArray("services");
@@ -1222,12 +1209,12 @@ class PanelIT {
                     }
                 }
                 update.remove("speedId");
-                assertEquals(0,post("/api/v1/tunnel/user/update",token,update).getIntValue("code"));
-                assertEquals(0,post("/api/v1/tunnel/user/remove",token,Map.of("id",grant)).getIntValue("code"));
+                postOk("/api/v1/tunnel/user/update",token,update);
+                postOk("/api/v1/tunnel/user/remove",token,Map.of("id",grant));
                 for (int i = 0; i < ids.length; i++) LiveAgent.assertPortClosed(19000 + i * 10);
                 assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM forward WHERE user_id=?",Integer.class,owner));
                 userTunnel(owner,t,100,0);
-                assertEquals(0,post("/api/v1/forward/create",userToken,Map.of("name","cleanup","tunnelId",t,"remoteAddr",address)).getIntValue("code"));
+                postOk("/api/v1/forward/create",userToken,Map.of("name","cleanup","tunnelId",t,"remoteAddr",address));
                 agents.get(1).close();
                 offline(ids[1]);
                 var delete = Map.of("id", owner);
@@ -1241,8 +1228,7 @@ class PanelIT {
                 online(ids[1],agents.get(1),"1.3.0");
                 LiveAgent.tcpRoundTrip(19000,echo);
                 LiveAgent.tcpRoundTrip(19010,echo);
-                var deleted = post("/api/v1/user/delete",token,delete);
-                assertEquals(0,deleted.getIntValue("code"),deleted.getString("msg"));
+                postOk("/api/v1/user/delete",token,delete);
                 for (int i = 0; i < ids.length; i++) LiveAgent.assertPortClosed(19000 + i * 10);
             }
         } finally {
@@ -1286,12 +1272,12 @@ class PanelIT {
                 }
             }
         }
-        assertEquals(0, post("/api/v1/config/get", null, Map.of("name", "app_name")).getIntValue("code"));
+        postOk("/api/v1/config/get", null, Map.of("name", "app_name"));
         assertEquals(403, post("/api/v1/config/get", null, Map.of("name", "ip")).getIntValue("code"));
         user("settings-reader", md5("Passw0rd!"), 100, 0);
         String viewer = login("settings-reader", "Passw0rd!");
         assertEquals(403, post("/api/v1/config/list", viewer, "{}").getIntValue("code"));
-        assertEquals(0, post("/api/v1/config/list", adminToken(), "{}").getIntValue("code"));
+        postOk("/api/v1/config/list", adminToken(), "{}");
     }
 
     @Test
@@ -1401,7 +1387,7 @@ class PanelIT {
         String token = adminToken();
         var form = new HashMap<String, Object>(Map.of("name", "inbound", "ip", "127.0.0.1",
                 "serverIp", "127.0.0.1", "portSta", 19000, "portEnd", 19008, "http", 1, "tls", 0, "socks", 0));
-        assertEquals(0, post("/api/v1/node/create", token, form).getIntValue("code"));
+        postOk("/api/v1/node/create", token, form);
         var created = inboundNode(token, "inbound");
         long id = created.getLongValue("id");
         assertEquals(1, created.getIntValue("http"));
@@ -1413,14 +1399,11 @@ class PanelIT {
              var target = new java.net.ServerSocket(0, 8, java.net.InetAddress.getByName("127.0.0.1"));
              var udp = new java.net.DatagramSocket(target.getLocalPort(), target.getInetAddress())) {
             target.setSoTimeout(2500);
-            agent.cli(temp, invitation(id), true, "-enroll");
-            agent.start(false);
-            online(id, agent, "1.3.0");
+            enroll(id, agent, temp);
             long t = tunnel("inbound");
             jdbc.update("UPDATE tunnel SET in_node_id=?,out_node_id=? WHERE id=?", id, id, t);
-            var result = post("/api/v1/forward/create", token, Map.of("name", "probe", "tunnelId", t,
+            postOk("/api/v1/forward/create", token, Map.of("name", "probe", "tunnelId", t,
                     "inPort", 19000, "remoteAddr", "127.0.0.1:" + target.getLocalPort()));
-            assertEquals(0, result.getIntValue("code"), result.getString("msg"));
             awaitInbound(target, http, false);
             awaitInbound(target, socks, true);
             agent.close();
@@ -1439,7 +1422,7 @@ class PanelIT {
             var saved = inboundNode(token, "inbound");
             assertEquals(0, saved.getIntValue("socks"));
             form.put("updatedTime", saved.getLong("updatedTime"));
-            assertEquals(0, post("/api/v1/node/update", token, form).getIntValue("code"));
+            postOk("/api/v1/node/update", token, form);
             agent.start(false);
             online(id, agent, "1.3.0");
             awaitInbound(target, http, true);
@@ -1450,7 +1433,7 @@ class PanelIT {
             form.put("updatedTime", inboundNode(token, "inbound").getLong("updatedTime"));
             form.put("tls", 0);
             form.put("socks", 0);
-            assertEquals(0, post("/api/v1/node/update", token, form).getIntValue("code"));
+            postOk("/api/v1/node/update", token, form);
             awaitInbound(target, socks, true);
             awaitInbound(target, new byte[]{22, 3, 1, 0, 1, 1}, true);
         }
@@ -1465,7 +1448,7 @@ class PanelIT {
         String token = adminToken();
         var form = Map.of("name", "clock", "ip", "127.0.0.1", "serverIp", "127.0.0.1",
                 "portSta", 19150, "portEnd", 19159);
-        assertEquals(0, post("/api/v1/node/create", token, form).getIntValue("code"));
+        postOk("/api/v1/node/create", token, form);
         long id = inboundNode(token, "clock").getLongValue("id");
         String ticket = post("/api/v1/node/monitor-ticket", token, "{}").getString("data");
         var legacy = new CompletableFuture<JSONObject>();
@@ -1483,9 +1466,7 @@ class PanelIT {
         }); var agent = new LiveAgent(temp, LEGACY_PORT, UUID.randomUUID().toString())) {
             node.sendRaw(JSON.toJSONString(Map.of("memory_usage", 25, "clock", Map.of("offsetMs", 10000))));
             assertFalse(legacy.get(5, TimeUnit.SECONDS).containsKey("clock"));
-            agent.cli(temp, invitation(id), true, "-enroll");
-            agent.start(false);
-            online(id, agent, "1.3.0");
+            enroll(id, agent, temp);
             var reading = measured.get(15, TimeUnit.SECONDS);
             assertNotNull(reading.getLong("offsetMs"));
             assertNotNull(reading.getLong("rttMs"));
@@ -1511,7 +1492,7 @@ class PanelIT {
             var form = new HashMap<String, Object>(Map.of("id", nodeId, "name", "it-node", "ip", "127.0.0.1",
                     "serverIp", "127.0.0.1", "portSta", 10000, "portEnd", 10100, "trafficResetDay", 31));
             assertEquals(1, inboundNode(token, "it-node").getJSONObject("monthlyTraffic").getIntValue("resetDay"));
-            assertEquals(0, post("/api/v1/node/update", token, form).getIntValue("code"));
+            postOk("/api/v1/node/update", token, form);
             int[][] readings = {{100, 200, 100, 0, 0}, {110, 215, 102, 10, 15},
                     {110, 215, 102, 10, 15}, {120, 10, 104, 20, 15}, {15, 7, 1, 35, 22}};
             for (var sample : readings) {
@@ -1526,7 +1507,7 @@ class PanelIT {
                 assertEquals(31, traffic.getIntValue("resetDay"));
             }
             form.put("trafficResetDay", 15);
-            assertEquals(0, post("/api/v1/node/update", token, form).getIntValue("code"));
+            postOk("/api/v1/node/update", token, form);
             var saved = inboundNode(token, "it-node").getJSONObject("monthlyTraffic");
             assertEquals(15, saved.getIntValue("resetDay"));
             assertEquals(35, saved.getLongValue("uploaded"));
@@ -1556,10 +1537,10 @@ class PanelIT {
         node.close();
         offline(nodeId);
         assertNotEquals(0, post("/api/v1/node/delete", token, id).getIntValue("code"));
-        assertEquals(0, post("/api/v1/node/revoke", token, id).getIntValue("code"));
+        postOk("/api/v1/node/revoke", token, id);
         assertEquals("revoked", inboundNode(token, "it-node").getString("management"));
-        assertEquals(0, post("/api/v1/node/revoke", token, id).getIntValue("code"));
-        assertEquals(0, post("/api/v1/node/delete", token, id).getIntValue("code"));
+        postOk("/api/v1/node/revoke", token, id);
+        postOk("/api/v1/node/delete", token, id);
         assertTrue(post("/api/v1/node/list", token, "{}").getJSONArray("data").isEmpty());
     }
 
@@ -1568,7 +1549,7 @@ class PanelIT {
         String token = adminToken();
         var id = Map.of("id", nodeId);
         tunnel("linked");
-        assertEquals(0, post("/api/v1/node/revoke", token, id).getIntValue("code"));
+        postOk("/api/v1/node/revoke", token, id);
         assertTrue(inboundNode(token, "it-node").getBooleanValue("inUse"));
         assertNotEquals(0, post("/api/v1/node/delete", token, id).getIntValue("code"));
         assertEquals("revoked", inboundNode(token, "it-node").getString("management"));
@@ -1591,7 +1572,7 @@ class PanelIT {
             try (var agent = new LiveAgent(dir, LEGACY_PORT, UUID.randomUUID().toString())) {
                 String grant = invitation(id);
                 if (name.equals("unused")) {
-                    assertEquals(0, post("/api/v1/node/delete", token, body).getIntValue("code"));
+                    postOk("/api/v1/node/delete", token, body);
                     agent.cli(dir, grant, false, "-enroll");
                     continue;
                 }
@@ -1604,13 +1585,13 @@ class PanelIT {
                     agent.close();
                     offline(id);
                     assertNotEquals(0, post("/api/v1/node/delete", token, body).getIntValue("code"));
-                    assertEquals(0, post("/api/v1/node/revoke", token, body).getIntValue("code"));
+                    postOk("/api/v1/node/revoke", token, body);
                     agent.check(false);
                     var retained = inboundNode(token, name);
                     assertEquals("revoked", retained.getString("management"));
                     assertEquals(21, retained.getJSONObject("monthlyTraffic").getIntValue("resetDay"));
                 }
-                assertEquals(0, post("/api/v1/node/delete", token, body).getIntValue("code"));
+                postOk("/api/v1/node/delete", token, body);
             }
         }
     }
