@@ -385,6 +385,11 @@ public class WebSocketServer extends TextWebSocketHandler implements SubProtocol
         return result;
     }
 
+    public static boolean connected(long nodeId) {
+        var session = nodeSessions.get(nodeId);
+        return session != null && session.isOpen();
+    }
+
     public static boolean supportsPadding(Long nodeId) {
         return supportsPadding(nodeId, false);
     }

@@ -77,6 +77,17 @@ public class RelayPaths {
                 """, Long.class));
     }
 
+    public void checkCleanupNodes(long userId, Integer tunnelId) {
+        jdbc.query("""
+                SELECT DISTINCT p.node_id FROM forward_port p JOIN `forward` f ON p.forward_id=f.id
+                WHERE f.user_id=? AND (? IS NULL OR f.tunnel_id=?)
+                """, rs -> {
+            long id = rs.getLong(1);
+            if (!WebSocketServer.connected(id))
+                throw new RequestRejectedException("节点 " + id + " 离线，尚未删除任何转发，请在重连后重试");
+        }, userId, tunnelId, tunnelId);
+    }
+
     public void validate(List<Hop> hops, Tunnel tunnel) {
         if (tunnel.getType() != 2 || hops == null || hops.size() < 2 || hops.size() > 10)
             throw new RequestRejectedException("链路需要入口、出口和最多 8 组中转");

@@ -92,6 +92,9 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
     private ForwardService forwardService;
 
     @Resource
+    private RelayPaths paths;
+
+    @Resource
     private org.springframework.transaction.support.TransactionTemplate transactions;
 
     @Resource
@@ -242,6 +245,7 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         return RelayUpgrade.exclusive(() -> {
             R validation = validateUserDeletion(id);
             if (validation.getCode() != 0) return validation;
+            paths.checkCleanupNodes(id, null);
             var forwards = forwardService.list(new QueryWrapper<Forward>().select("id").eq("user_id", id).orderByAsc("id"));
             for (Forward forward : forwards) {
                 R deleted = forwardService.deleteForward(forward.getId());

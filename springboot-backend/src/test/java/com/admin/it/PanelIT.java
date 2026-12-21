@@ -1215,7 +1215,10 @@ class PanelIT {
                 agents.get(1).close();
                 offline(ids[1]);
                 var delete = Map.of("id", owner);
-                assertNotEquals(0,post("/api/v1/user/delete",token,delete).getIntValue("code"));
+                var blocked = post("/api/v1/user/delete",token,delete);
+                assertNotEquals(0,blocked.getIntValue("code"));
+                assertTrue(blocked.getString("msg").contains("离线"), blocked.getString("msg"));
+                LiveAgent.tcpRoundTrip(19000,echo);
                 assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM forward WHERE user_id=?",Integer.class,owner));
                 assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM user_tunnel WHERE user_id=?",Integer.class,owner));
                 agents.get(1).start(false);

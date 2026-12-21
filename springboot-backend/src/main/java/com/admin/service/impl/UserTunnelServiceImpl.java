@@ -71,6 +71,9 @@ public class UserTunnelServiceImpl extends ServiceImpl<UserTunnelMapper, UserTun
     private RelayDeploy deploy;
 
     @Autowired
+    private RelayPaths paths;
+
+    @Autowired
     private TransactionTemplate transactions;
 
     @Autowired
@@ -129,6 +132,7 @@ public class UserTunnelServiceImpl extends ServiceImpl<UserTunnelMapper, UserTun
         return RelayUpgrade.exclusive(() -> {
             var grant = getById(id);
             if (grant == null) return R.err(ERROR_PERMISSION_NOT_FOUND);
+            paths.checkCleanupNodes(grant.getUserId(), grant.getTunnelId());
             var forwards = forwards(grant);
             Tunnel tunnel = tunnelService.getById(grant.getTunnelId());
             if (RelayPaths.managed(tunnel)) {
