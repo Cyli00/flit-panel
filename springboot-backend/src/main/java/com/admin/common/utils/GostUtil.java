@@ -7,6 +7,8 @@ import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 import org.springframework.util.StringUtils;
 
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 public class GostUtil {
@@ -51,13 +53,20 @@ public class GostUtil {
         return WebSocketServer.send_msg(node_id, services, "UpdateService");
     }
 
-    public static GostDto DeleteService(Long node_id, String name) {
-        JSONObject data = new JSONObject();
-        JSONArray services = new JSONArray();
-        services.add(name + "_tcp");
-        services.add(name + "_udp");
-        data.put("services", services);
-        return WebSocketServer.send_msg(node_id, data, "DeleteService");
+    public static GostDto DeleteService(Long nodeId, String name) {
+        return deleteServices(nodeId, List.of(name + "_tcp", name + "_udp"));
+    }
+
+    public static GostDto deleteServices(Long nodeId, List<String> services) {
+        GostDto reply = WebSocketServer.send_msg(nodeId, Map.of("services", services), "DeleteService");
+        for (String service : services) {
+            if (!("service " + service + " not found").equals(reply.getMsg())) continue;
+            if (services.size() > 1)
+                return deleteServices(nodeId, services.stream().filter(name -> !name.equals(service)).toList());
+            reply.setMsg("OK");
+            break;
+        }
+        return reply;
     }
 
     public static GostDto AddRemoteService(Long node_id, String name, Integer out_port, String remoteAddr,  String protocol, String strategy, String interfaceName) {
@@ -152,12 +161,8 @@ public class GostUtil {
         return WebSocketServer.send_msg(node_id, services, "UpdateService");
     }
 
-    public static GostDto DeleteRemoteService(Long node_id, String name) {
-        JSONArray data = new JSONArray();
-        data.add(name + "_tls");
-        JSONObject req = new JSONObject();
-        req.put("services", data);
-        return WebSocketServer.send_msg(node_id, req, "DeleteService");
+    public static GostDto DeleteRemoteService(Long nodeId, String name) {
+        return deleteServices(nodeId, List.of(name + "_tls"));
     }
 
     public static GostDto PauseService(Long node_id, String name) {

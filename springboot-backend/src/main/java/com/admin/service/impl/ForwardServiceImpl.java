@@ -1337,7 +1337,7 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
         // 隧道转发需要删除链和远程服务
         if (tunnel.getType() == TUNNEL_TYPE_TUNNEL_FORWARD) {
             GostDto chainResult = GostUtil.DeleteChains(nodeInfo.getInNode().getId(), serviceName);
-            if (!isGostOperationSuccess(chainResult)) {
+            if (!isGostOperationSuccess(chainResult) && !("chain " + serviceName + "_chains not found").equals(chainResult.getMsg())) {
                 return R.err(chainResult.getMsg());
             }
 

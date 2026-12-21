@@ -31,12 +31,16 @@ public class RelayDeploy {
         return Map.of("type", hop.transport(), "metadata", Map.of("scheme", policies.current(hop.paddingConfigId()).text()));
     }
 
+    private record DeleteServices(List<String> names) {}
+
     private record Step(long node, String action, Object body, String reverse, Object previous) {
         void invoke(boolean rollback) {
             String type = rollback ? reverse : action;
-            GostDto reply = WebSocketServer.send_msg(node, rollback ? previous : body, type);
+            Object request = rollback ? previous : body;
+            GostDto reply = request instanceof DeleteServices delete ? GostUtil.deleteServices(node, delete.names())
+                    : WebSocketServer.send_msg(node, request, type);
             if (reply == null || !"OK".equals(reply.getMsg()) &&
-                    !(type.startsWith("Delete") && reply.getMsg() != null && reply.getMsg().endsWith(" not found")))
+                    !(type.equals("DeleteChains") && reply.getMsg() != null && reply.getMsg().endsWith(" not found")))
                 throw new RequestRejectedException("节点 " + node + " 执行 " + type + " 失败：" +
                         (reply == null ? "无响应" : reply.getMsg()));
         }
@@ -164,7 +168,7 @@ public class RelayDeploy {
                     services.add(service);
                 }
                 result.add(new Step(id, "AddService", services, "DeleteService",
-                        Map.of("services", services.stream().map(s -> s.getString("name")).toList())));
+                        new DeleteServices(services.stream().map(s -> s.getString("name")).toList())));
             }
         }
         return result;

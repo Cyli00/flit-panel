@@ -1210,6 +1210,21 @@ class PanelIT {
                 assertEquals(0,post("/api/v1/tunnel/user/remove",token,Map.of("id",grant)).getIntValue("code"));
                 for (int i = 0; i < ids.length; i++) LiveAgent.assertPortClosed(19000 + i * 10);
                 assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM forward WHERE user_id=?",Integer.class,owner));
+                userTunnel(owner,t,100,0);
+                assertEquals(0,post("/api/v1/forward/create",userToken,Map.of("name","cleanup","tunnelId",t,"remoteAddr",address)).getIntValue("code"));
+                agents.get(1).close();
+                offline(ids[1]);
+                var delete = Map.of("id", owner);
+                assertNotEquals(0,post("/api/v1/user/delete",token,delete).getIntValue("code"));
+                assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM forward WHERE user_id=?",Integer.class,owner));
+                assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM user_tunnel WHERE user_id=?",Integer.class,owner));
+                agents.get(1).start(false);
+                online(ids[1],agents.get(1),"1.3.0");
+                LiveAgent.tcpRoundTrip(19000,echo);
+                LiveAgent.tcpRoundTrip(19010,echo);
+                var deleted = post("/api/v1/user/delete",token,delete);
+                assertEquals(0,deleted.getIntValue("code"),deleted.getString("msg"));
+                for (int i = 0; i < ids.length; i++) LiveAgent.assertPortClosed(19000 + i * 10);
             }
         } finally {
             for (LiveAgent agent : agents) agent.close();
