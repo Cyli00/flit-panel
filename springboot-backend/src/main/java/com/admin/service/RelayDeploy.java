@@ -8,6 +8,7 @@ import com.admin.common.utils.WebSocketServer;
 import com.admin.entity.Forward;
 import com.admin.entity.Node;
 import com.admin.entity.Tunnel;
+import com.admin.entity.UserTunnel;
 import com.admin.mapper.NodeMapper;
 import com.alibaba.fastjson2.JSONObject;
 import lombok.RequiredArgsConstructor;
@@ -93,6 +94,34 @@ public class RelayDeploy {
                 "selector", selector(next.strategy()), "nodes", targets)));
     }
 
+    private List<JSONObject> entry(Forward f, Tunnel t, String name, Integer limit, int port, int retries) {
+        String network = RelayPaths.managed(t) ? t.getInterfaceName() : t.getType() == 1 ? f.getInterfaceName() : null;
+        return List.of("tcp", "udp").stream().map(type -> {
+            var config = GostUtil.createServiceConfig(name, port, limit, f.getRemoteAddr(),
+                    type, t.getType(), t, f.getStrategy(), network);
+            if (RelayPaths.managed(t)) config.getJSONObject("handler").put("retries", retries);
+            return config;
+        }).toList();
+    }
+
+    public R changeLimit(List<Forward> forwards, Tunnel t, UserTunnel grant, Integer limit, Supplier<R> commit) {
+        var steps = new ArrayList<Step>();
+        var entries = paths.entries(t);
+        int retries = RelayPaths.managed(t) ? paths.load(t.getId()).get(1).nodes().size() - 1 : 0;
+        for (var f : forwards) {
+            if (f.getStatus() == 0) continue;
+            String name = f.getId() + "_" + f.getUserId() + "_" + grant.getId();
+            var ports = RelayPaths.managed(t) ? paths.ports(f.getId()) : Map.of(t.getInNodeId(), f.getInPort());
+            for (long node : entries) {
+                Integer port = ports.get(node);
+                if (port == null) return R.err("缺少入口端口映射");
+                steps.add(new Step(node, "UpdateService", entry(f,t,name,limit,port,retries),
+                        "UpdateService", entry(f,t,name,grant.getSpeedId(),port,retries)));
+            }
+        }
+        return execute(steps, commit);
+    }
+
     private List<Step> plan(Forward f, Tunnel t, String name, Integer limit, Map<Long,Integer> ports) {
         var hops = paths.load(t.getId());
         Map<Long,Node> members = new HashMap<>();
@@ -113,12 +142,7 @@ public class RelayDeploy {
                 }
                 List<JSONObject> services = new ArrayList<>();
                 if (i == 0) {
-                    for (String type : List.of("tcp", "udp")) {
-                        var entry = GostUtil.createServiceConfig(name, ports.get(id), limit, f.getRemoteAddr(),
-                                type, 2, t, f.getStrategy(), t.getInterfaceName());
-                        entry.getJSONObject("handler").put("retries", retries);
-                        services.add(entry);
-                    }
+                    services.addAll(entry(f, t, name, limit, ports.get(id), retries));
                 } else {
                     JSONObject service = new JSONObject();
                     service.put("name", name + "_tls");
@@ -168,28 +192,45 @@ public class RelayDeploy {
     }
 
     public R remove(Forward f, Tunnel t, String name, Integer limiter, Supplier<R> commit) {
-        List<Step> steps = new ArrayList<>();
-        for (var step : plan(f, t, name, limiter, paths.ports(f.getId())).reversed()) {
-            steps.add(step.inverse());
-        }
-        if (f.getStatus() == 0) {
-            R result = execute(steps, commit);
-            if (result.getCode() != 0 && !pauseAll(t, name)) return R.err("删除未完成，部分节点未确认暂停");
-            return result;
-        }
-        return execute(steps, commit);
+        return remove(Map.of(name, f), t, limiter, commit);
     }
 
-    public R status(Tunnel t, String name, boolean resume, Supplier<R> commit) {
+    public R remove(Map<String,Forward> forwards, Tunnel t, Integer limiter, Supplier<R> commit) {
+        List<Step> steps = new ArrayList<>();
+        for (var item : forwards.entrySet()) {
+            Forward f = item.getValue();
+            for (var step : plan(f, t, item.getKey(), limiter, paths.ports(f.getId())).reversed())
+                steps.add(step.inverse());
+        }
+        R result = execute(steps, commit);
+        if (result.getCode() != 0) {
+            boolean paused = true;
+            for (var item : forwards.entrySet())
+                if (item.getValue().getStatus() == 0) paused &= pauseAll(t, item.getKey());
+            if (!paused) return R.err("删除未完成，部分节点未确认暂停");
+        }
+        return result;
+    }
+
+    public R status(Forward f, Tunnel t, String name, boolean resume, UserTunnel grant, Supplier<R> commit) {
         var steps = new ArrayList<Step>();
-        for (var hop : paths.load(t.getId())) {
+        var hops = paths.load(t.getId());
+        var ports = resume && grant != null ? paths.ports(f.getId()) : null;
+        for (var hop : hops) {
+            boolean first = hop == hops.getFirst();
+            var services = first ? List.of(name + "_tcp", name + "_udp") : List.of(name + "_tls");
+            var request = Map.of("services", services);
             for (long node : hop.nodes()) {
-                var services = hop.nodes().contains(t.getInNodeId()) ? List.of(name + "_tcp", name + "_udp") : List.of(name + "_tls");
-                var request = Map.of("services", services);
-                steps.add(new Step(node, "PauseService", request, "ResumeService", request));
+                if (first && ports != null) {
+                    var config = entry(f,t,name,grant.getSpeedId(),ports.get(node),hops.get(1).nodes().size() - 1);
+                    steps.add(new Step(node, "UpdateService", config, "PauseService", request));
+                } else {
+                    var pause = new Step(node, "PauseService", request, "ResumeService", request);
+                    steps.add(resume ? pause.inverse() : pause);
+                }
             }
         }
-        return execute(resume ? steps.reversed().stream().map(Step::inverse).toList() : steps, commit);
+        return execute(resume ? steps.reversed() : steps, commit);
     }
 
     public boolean pauseAll(Tunnel t, String name) {

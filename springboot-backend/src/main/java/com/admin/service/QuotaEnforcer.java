@@ -70,6 +70,10 @@ public class QuotaEnforcer {
     }
 
     public void checkForward(long forwardId) {
+        RelayUpgrade.enforceWhenStable(() -> checkStable(forwardId));
+    }
+
+    private void checkStable(long forwardId) {
         synchronized (ForwardLocks.of(forwardId)) {
             Forward forward = forwards.selectById(forwardId);
             if (forward == null || Objects.equals(forward.getStatus(), 0)) {

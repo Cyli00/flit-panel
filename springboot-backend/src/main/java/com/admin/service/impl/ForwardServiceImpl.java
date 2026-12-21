@@ -6,7 +6,6 @@ import com.admin.common.dto.ForwardWithTunnelDto;
 import com.admin.common.dto.GostDto;
 import com.admin.common.lang.R;
 import com.admin.common.exception.RequestRejectedException;
-import com.admin.common.exception.RequestRejectedException;
 import com.admin.common.utils.ForwardLocks;
 import com.admin.common.utils.GostUtil;
 import com.admin.common.utils.JwtUtil;
@@ -518,7 +517,7 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
         String serviceName = buildServiceName(forward.getId(), forward.getUserId(), userTunnel);
         if (RelayPaths.managed(tunnel)) {
             if (targetStatus == forward.getStatus()) return R.ok();
-            return deploy.status(tunnel, serviceName, targetStatus == 1, () ->
+            return deploy.status(forward, tunnel, serviceName, targetStatus == 1, userTunnel, () ->
                     this.update(new UpdateWrapper<Forward>().eq("id", id).set("status", targetStatus)
                             .set("updated_time", System.currentTimeMillis())) ? R.ok() : R.err("状态更新失败"));
         }
@@ -535,7 +534,10 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
                 }
             }
         } else {
-            gostResult = GostUtil.ResumeService(nodeInfo.getInNode().getId(), serviceName);
+            gostResult = userTunnel == null ? GostUtil.ResumeService(nodeInfo.getInNode().getId(), serviceName)
+                    : GostUtil.UpdateService(tunnel.getInNodeId(), serviceName, forward.getInPort(), userTunnel.getSpeedId(),
+                            forward.getRemoteAddr(), tunnel.getType(), tunnel, forward.getStrategy(),
+                            tunnel.getType() == 1 ? forward.getInterfaceName() : null);
 
             // 隧道转发需要同时恢复远端服务
             if (tunnel.getType() == TUNNEL_TYPE_TUNNEL_FORWARD && nodeInfo.getOutNode() != null) {

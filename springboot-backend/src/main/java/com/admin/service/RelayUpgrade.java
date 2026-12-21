@@ -50,6 +50,21 @@ public class RelayUpgrade {
         }
     }
 
+    static void enforceWhenStable(Runnable task) {
+        try {
+            if (!topology.readLock().tryLock(65, TimeUnit.SECONDS))
+                throw new IllegalStateException("等待链路操作超时");
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("配额检查中断", interrupted);
+        }
+        try {
+            task.run();
+        } finally {
+            topology.readLock().unlock();
+        }
+    }
+
     public static boolean supported(String protocol) {
         return protocol != null && (EXISTING.contains(protocol) || AgentPeers.PROTOCOL.equals(protocol));
     }
@@ -59,14 +74,20 @@ public class RelayUpgrade {
                 && node.getSecret().startsWith("mtls:");
     }
 
+    public static R exclusive(Supplier<R> task) {
+        if (!topology.writeLock().tryLock()) return R.err("正在调整转发，请稍后重试");
+        try {
+            return task.get();
+        } finally {
+            topology.writeLock().unlock();
+        }
+    }
+
     public R upgrade(Long id, String expected) {
         if (id == null || id <= 0 || expected == null || !EXISTING.contains(expected)) {
             return R.err("无效的隧道或原协议");
         }
-        if (!topology.writeLock().tryLock()) {
-            return R.err("正在调整转发，请稍后重试");
-        }
-        try {
+        return exclusive(() -> {
             Tunnel tunnel = tunnels.selectById(id);
             if (tunnel == null || !Objects.equals(tunnel.getType(), 2)) {
                 return R.err("请选择双节点隧道");
@@ -90,9 +111,7 @@ public class RelayUpgrade {
                 return R.err("当前单次切换支持最多 4096 条转发");
             }
             return switchNodes(tunnel, names);
-        } finally {
-            topology.writeLock().unlock();
-        }
+        });
     }
 
     private R switchNodes(Tunnel tunnel, List<String> names) {

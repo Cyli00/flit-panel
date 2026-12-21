@@ -1164,6 +1164,38 @@ class PanelIT {
             assertEquals(0, post("/api/v1/forward/delete", token, action).getIntValue("code"));
             LiveAgent.assertPortClosed(19005);
             for (int i = 0; i < ids.length; i++) LiveAgent.assertPortClosed(19000 + i * 10);
+            if (!padded) {
+                long owner = user("grant-owner", md5("Passw0rd!"), 100, 0);
+                long grant = userTunnel(owner,t,100,0);
+                var userToken = login("grant-owner", "Passw0rd!");
+                var rule = post("/api/v1/speed-limit/create",token,Map.of("name","cap","speed",100,
+                        "tunnelId",t,"tunnelName","renamed"));
+                assertEquals(0,rule.getIntValue("code"),rule.getString("msg"));
+                long cap = jdbc.queryForObject("SELECT id FROM speed_limit WHERE tunnel_id=?",Long.class,t);
+                var added = post("/api/v1/forward/create",userToken,Map.of("name","limited","tunnelId",t,"remoteAddr",address));
+                assertEquals(0,added.getIntValue("code"),added.getString("msg"));
+                var key = Map.of("id",jdbc.queryForObject("SELECT id FROM forward WHERE user_id=?",Long.class,owner));
+                assertEquals(0,post("/api/v1/forward/pause",userToken,key).getIntValue("code"));
+                var update = new java.util.HashMap<String,Object>(Map.of("id",grant,"flow",100,"num",8,
+                        "flowResetTime",1,"expTime",FAR_FUTURE,"status",1,"speedId",cap));
+                assertEquals(0,post("/api/v1/tunnel/user/update",token,update).getIntValue("code"));
+                for (int i = 0; i < ids.length; i++) LiveAgent.assertPortClosed(19000 + i * 10);
+                assertEquals(0,post("/api/v1/forward/resume",userToken,key).getIntValue("code"));
+                for (int i : java.util.List.of(0,1)) {
+                    LiveAgent.tcpRoundTrip(19000 + i * 10,echo);
+                    var services = JSON.parseObject(java.nio.file.Files.readString(temp.resolve("hop"+i+"/gost.json"))).getJSONArray("services");
+                    assertEquals(2, services.size());
+                    for (var service : services.toJavaList(JSONObject.class)) {
+                        assertEquals(Long.toString(cap),service.getString("limiter"));
+                        assertEquals(1,service.getJSONObject("handler").getIntValue("retries"));
+                    }
+                }
+                update.remove("speedId");
+                assertEquals(0,post("/api/v1/tunnel/user/update",token,update).getIntValue("code"));
+                assertEquals(0,post("/api/v1/tunnel/user/remove",token,Map.of("id",grant)).getIntValue("code"));
+                for (int i = 0; i < ids.length; i++) LiveAgent.assertPortClosed(19000 + i * 10);
+                assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM forward WHERE user_id=?",Integer.class,owner));
+            }
         } finally {
             for (LiveAgent agent : agents) agent.close();
         }
