@@ -297,6 +297,14 @@ export default function TunnelPage() {
     }
   };
 
+  const selectPrimary = (field: "inNodeId" | "outNodeId", id: number) => {
+    setForm(prev => ({
+      ...prev,
+      [field]: id,
+      hops: prev.hops?.map(hop => ({ ...hop, nodes: hop.nodes.filter(node => node !== id) }))
+    }));
+  };
+
   // 隧道类型改变时的处理
   const handleTypeChange = (type: number) => {
     setForm(prev => ({
@@ -783,7 +791,7 @@ export default function TunnelPage() {
                       onSelectionChange={(keys) => {
                         const selectedKey = Array.from(keys)[0] as string;
                         if (selectedKey) {
-                          setForm(prev => ({ ...prev, inNodeId: parseInt(selectedKey) }));
+                          selectPrimary("inNodeId", Number(selectedKey));
                         }
                       }}
                       isInvalid={!!errors.inNodeId}
@@ -903,7 +911,7 @@ export default function TunnelPage() {
                           onSelectionChange={(keys) => {
                             const selectedKey = Array.from(keys)[0] as string;
                             if (selectedKey) {
-                              setForm(prev => ({ ...prev, outNodeId: parseInt(selectedKey) }));
+                              selectPrimary("outNodeId", Number(selectedKey));
                             }
                           }}
                           isInvalid={!!errors.outNodeId}
