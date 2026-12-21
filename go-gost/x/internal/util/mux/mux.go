@@ -2,8 +2,11 @@ package mux
 
 import (
 	"net"
+	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/go-gost/core/logger"
 	smux "github.com/xtaci/smux"
 )
 
@@ -70,19 +73,32 @@ func convertConfig(cfg *Config) *smux.Config {
 }
 
 type Session struct {
-	conn    net.Conn
-	session *smux.Session
+	conn       net.Conn
+	session    *smux.Session
+	readFailed atomic.Bool
+}
+
+type clientConn struct {
+	net.Conn
+	failed *atomic.Bool
+}
+
+func (c clientConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if err != nil {
+		c.failed.Store(true)
+	}
+	return n, err
 }
 
 func ClientSession(conn net.Conn, cfg *Config) (*Session, error) {
-	s, err := smux.Client(conn, convertConfig(cfg))
+	session := &Session{conn: conn}
+	s, err := smux.Client(clientConn{conn, &session.readFailed}, convertConfig(cfg))
 	if err != nil {
 		return nil, err
 	}
-	return &Session{
-		conn:    conn,
-		session: s,
-	}, nil
+	session.session = s
+	return session, nil
 }
 
 func ServerSession(conn net.Conn, cfg *Config) (*Session, error) {
@@ -123,7 +139,67 @@ func (session *Session) IsClosed() bool {
 	if session.session == nil {
 		return true
 	}
+	if session.readFailed.Load() {
+		session.Close()
+	}
 	return session.session.IsClosed()
+}
+
+type ServerSessions struct {
+	mu     sync.Mutex
+	active map[*Session]struct{}
+	closed bool
+}
+
+func (s *ServerSessions) Close() {
+	s.mu.Lock()
+	s.closed = true
+	active := s.active
+	s.active = nil
+	s.mu.Unlock()
+	for session := range active {
+		session.Close()
+	}
+}
+
+func (s *ServerSessions) Serve(conn net.Conn, cfg *Config, queue chan<- net.Conn, log logger.Logger) {
+	session, err := ServerSession(conn, cfg)
+	if err != nil {
+		conn.Close()
+		log.Error(err)
+		return
+	}
+	defer session.Close()
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	if s.active == nil {
+		s.active = make(map[*Session]struct{})
+	}
+	s.active[session] = struct{}{}
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.active, session)
+		s.mu.Unlock()
+	}()
+	for {
+		stream, err := session.Accept()
+		if err != nil {
+			if !session.IsClosed() {
+				log.Debug("accept stream: ", err)
+			}
+			return
+		}
+		select {
+		case queue <- stream:
+		default:
+			stream.Close()
+			log.Warnf("connection queue is full, client %s discarded", stream.RemoteAddr())
+		}
+	}
 }
 
 func (session *Session) NumStreams() int {

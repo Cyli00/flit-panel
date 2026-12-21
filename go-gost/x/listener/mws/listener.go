@@ -31,6 +31,7 @@ func init() {
 }
 
 type mwsListener struct {
+	sessions   mux.ServerSessions
 	addr       net.Addr
 	upgrader   *websocket.Upgrader
 	srv        *http.Server
@@ -154,6 +155,7 @@ func (l *mwsListener) Accept() (conn net.Conn, err error) {
 }
 
 func (l *mwsListener) Close() error {
+	l.sessions.Close()
 	return l.srv.Close()
 }
 
@@ -178,31 +180,5 @@ func (l *mwsListener) upgrade(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	l.mux(ws_util.Conn(conn), log)
-}
-
-func (l *mwsListener) mux(conn net.Conn, log logger.Logger) {
-	defer conn.Close()
-
-	session, err := mux.ServerSession(conn, l.md.muxCfg)
-	if err != nil {
-		log.Error(err)
-		return
-	}
-	defer session.Close()
-
-	for {
-		stream, err := session.Accept()
-		if err != nil {
-			log.Error("accept stream: ", err)
-			return
-		}
-
-		select {
-		case l.cqueue <- stream:
-		default:
-			stream.Close()
-			log.Warnf("connection queue is full, client %s discarded", stream.RemoteAddr())
-		}
-	}
+	l.sessions.Serve(ws_util.Conn(conn), l.md.muxCfg, l.cqueue, log)
 }

@@ -25,12 +25,13 @@ func init() {
 }
 
 type mtcpListener struct {
-	ln      net.Listener
-	cqueue  chan net.Conn
-	errChan chan error
-	logger  logger.Logger
-	md      metadata
-	options listener.Options
+	sessions mux.ServerSessions
+	ln       net.Listener
+	cqueue   chan net.Conn
+	errChan  chan error
+	logger   logger.Logger
+	md       metadata
+	options  listener.Options
 }
 
 func NewListener(opts ...listener.Option) listener.Listener {
@@ -87,6 +88,7 @@ func (l *mtcpListener) Addr() net.Addr {
 }
 
 func (l *mtcpListener) Close() error {
+	l.sessions.Close()
 	return l.ln.Close()
 }
 
@@ -119,32 +121,6 @@ func (l *mtcpListener) listenLoop() {
 			close(l.errChan)
 			return
 		}
-		go l.mux(conn)
-	}
-}
-
-func (l *mtcpListener) mux(conn net.Conn) {
-	defer conn.Close()
-
-	session, err := mux.ServerSession(conn, l.md.muxCfg)
-	if err != nil {
-		l.logger.Error(err)
-		return
-	}
-	defer session.Close()
-
-	for {
-		stream, err := session.Accept()
-		if err != nil {
-			l.logger.Error("accept stream: ", err)
-			return
-		}
-
-		select {
-		case l.cqueue <- stream:
-		default:
-			stream.Close()
-			l.logger.Warnf("connection queue is full, client %s discarded", stream.RemoteAddr())
-		}
+		go l.sessions.Serve(conn, l.md.muxCfg, l.cqueue, l.logger)
 	}
 }
