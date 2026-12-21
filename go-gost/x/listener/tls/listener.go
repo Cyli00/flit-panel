@@ -13,6 +13,7 @@ import (
 	admission "github.com/go-gost/x/admission/wrapper"
 	xnet "github.com/go-gost/x/internal/net"
 	"github.com/go-gost/x/internal/net/proxyproto"
+	"github.com/go-gost/x/internal/ptls"
 	climiter "github.com/go-gost/x/limiter/conn/wrapper"
 	limiter_wrapper "github.com/go-gost/x/limiter/traffic/wrapper"
 	metrics "github.com/go-gost/x/metrics/wrapper"
@@ -22,9 +23,15 @@ import (
 
 func init() {
 	registry.ListenerRegistry().Register("tls", NewListener)
+	registry.ListenerRegistry().Register(ptls.Protocol, func(opts ...listener.Option) listener.Listener {
+		l := NewListener(opts...).(*tlsListener)
+		l.scheme = new(ptls.Store)
+		return l
+	})
 }
 
 type tlsListener struct {
+	scheme  *ptls.Store
 	ln      net.Listener
 	logger  logger.Logger
 	md      metadata
@@ -48,6 +55,14 @@ func (l *tlsListener) Init(md md.Metadata) (err error) {
 	}
 
 	network := "tcp"
+	if l.scheme != nil {
+		text, _ := md.Get("scheme").(string)
+		s, err := ptls.Parse(text)
+		if err != nil {
+			return err
+		}
+		l.scheme.Store(s)
+	}
 	if xnet.IsIPv4(l.options.Addr) {
 		network = "tcp4"
 	}
@@ -68,7 +83,12 @@ func (l *tlsListener) Init(md md.Metadata) (err error) {
 	ln = limiter_wrapper.WrapListener(l.options.Service, ln, l.options.TrafficLimiter)
 	ln = climiter.WrapListener(l.options.ConnLimiter, ln)
 
-	l.ln = newSilentTLSListener(ln, l.options.TLSConfig, l.logger)
+	if l.scheme != nil {
+		ptls.Register(l.options.Service, l.scheme)
+		l.ln = tls.NewListener(ln, l.options.TLSConfig)
+	} else {
+		l.ln = newSilentTLSListener(ln, l.options.TLSConfig, l.logger)
+	}
 
 	return
 }
@@ -79,6 +99,9 @@ func (l *tlsListener) Accept() (conn net.Conn, err error) {
 		return
 	}
 
+	if l.scheme != nil {
+		conn = ptls.Accept(conn.(*tls.Conn), l.scheme)
+	}
 	conn = limiter_wrapper.WrapConn(
 		conn,
 		l.options.TrafficLimiter,
@@ -97,6 +120,9 @@ func (l *tlsListener) Addr() net.Addr {
 }
 
 func (l *tlsListener) Close() error {
+	if l.scheme != nil {
+		ptls.Unregister(l.options.Service, l.scheme)
+	}
 	return l.ln.Close()
 }
 

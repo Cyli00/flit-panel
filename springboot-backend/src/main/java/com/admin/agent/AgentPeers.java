@@ -33,6 +33,7 @@ public class AgentPeers {
             return ResponseEntity.badRequest().build();
         }
         String[] parts = service.split("_");
+        boolean padded = Boolean.TRUE.equals(request.get("padded"));
         String incoming = exit ? "mtls:" + peer : identity.credential();
         String outgoing = exit ? identity.credential() : "mtls:" + peer;
         Integer matches = jdbc.queryForObject("""
@@ -44,14 +45,15 @@ public class AgentPeers {
                 LEFT JOIN user_tunnel g ON g.user_id=f.user_id AND g.tunnel_id=t.id
                 WHERE f.id=? AND f.user_id=? AND f.status=1 AND t.status=1 AND t.type=2
                   AND i.id<>o.id AND (
-                    (t.protocol=? AND i.id=t.in_node_id AND o.id=t.out_node_id) OR
+                    (t.protocol=? AND NOT ? AND i.id=t.in_node_id AND o.id=t.out_node_id) OR
                     (t.protocol='flit-path' AND EXISTS (
                         SELECT 1 FROM chain_tunnel a JOIN chain_tunnel b ON a.tunnel_id=b.tunnel_id AND b.inx=a.inx+1
-                        WHERE a.tunnel_id=t.id AND a.node_id=i.id AND b.node_id=o.id)))
+                        WHERE a.tunnel_id=t.id AND a.node_id=i.id AND b.node_id=o.id AND b.protocol=?)))
                   AND IF(?,o.id,i.id)=? AND u.status=1
                   AND ((u.role_id=0 AND IFNULL(g.id,0)=?)
                      OR (g.id=? AND g.status=1 AND g.exp_time>? AND u.exp_time>?))
-                """, Integer.class, incoming, outgoing, parts[0], parts[1], PROTOCOL, exit, identity.nodeId(),
+                """, Integer.class, incoming, outgoing, parts[0], parts[1], PROTOCOL, padded,
+                padded ? "ptls" : PROTOCOL, exit, identity.nodeId(),
                 parts[2], parts[2], System.currentTimeMillis(), System.currentTimeMillis());
         return Integer.valueOf(1).equals(matches) ? ResponseEntity.ok("ok") : ResponseEntity.status(403).build();
     }

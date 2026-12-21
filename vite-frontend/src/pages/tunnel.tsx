@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { listPolicies, PaddingEditor, type Policy } from "./padding";
 import { Card, CardBody, CardHeader } from "@heroui/card";
 import { Button } from "@heroui/button";
 import { Input } from "@heroui/input";
@@ -87,6 +88,7 @@ export default function TunnelPage() {
   const [loading, setLoading] = useState(true);
   const [tunnels, setTunnels] = useState<Tunnel[]>([]);
   const [nodes, setNodes] = useState<Node[]>([]);
+  const [policies, setPolicies] = useState<Policy[]>([]);
   
   // 模态框状态
   const [modalOpen, setModalOpen] = useState(false);
@@ -149,10 +151,12 @@ export default function TunnelPage() {
   const loadData = async () => {
     setLoading(true);
     try {
-      const [tunnelsRes, nodesRes] = await Promise.all([
+      const [tunnelsRes, nodesRes, padding] = await Promise.all([
         getTunnelList(),
-        getNodeList()
+        getNodeList(),
+        listPolicies()
       ]);
+      if (padding.code === 0) setPolicies(padding.data || []);
       
       if (tunnelsRes.code === 0) {
         setTunnels(tunnelsRes.data || []);
@@ -476,6 +480,7 @@ export default function TunnelPage() {
         {/* 页面头部 */}
         <div className="flex items-center justify-between mb-6">
         <div className="flex-1">
+          <PaddingEditor policies={policies} onChange={setPolicies} />
         </div>
 
         <Button
@@ -565,7 +570,8 @@ export default function TunnelPage() {
                       {tunnel.type === 2 && (
                         <div className="flex items-center justify-between text-xs gap-2">
                           {tunnel.hops ? (
-                            <span className="break-all text-success-700">{tunnel.hops.map(h => h.nodes.map(getNodeName).join(" / ")).join(" → ")}</span>
+                            <span className="break-all text-success-700">{tunnel.hops.map(h =>
+                              (h.paddingConfigId ? "ptls · " : "") + h.nodes.map(getNodeName).join(" / ")).join(" → ")}</span>
                           ) : tunnel.protocol === "flit-tls" ? (
                             <span className="text-success-700">节点间双向验证已启用</span>
                           ) : (
@@ -927,6 +933,12 @@ export default function TunnelPage() {
                           const change = (patch: Partial<Hop>) => setForm(prev => ({ ...prev,
                             hops: prev.hops?.map((h, i) => i === index ? { ...h, ...patch } : h) }));
                           return <div className="space-y-2 rounded-xl border border-default-200 p-3" key={index}>
+                            {index > 0 && <Select label="从上一跳接入" isDisabled={isEdit} disallowEmptySelection
+                              selectedKeys={[String(hop.paddingConfigId || 0)]}
+                              items={[{ id: 0, name: "mTLS" }, ...policies.map(p => ({ id:p.id, name:"ptls · " + p.name }))]}
+                              onChange={e => change({ paddingConfigId: Number(e.target.value) || undefined })}>
+                              {item => <SelectItem key={String(item.id)}>{item.name}</SelectItem>}
+                            </Select>}
                             {isEdit ? <p className="text-sm">{title} · {hop.nodes.map(getNodeName).join(" / ")} · {hop.strategy}</p> : <>
                               <Select selectionMode="multiple" label={middle ? title : "附加" + title} placeholder="选择安全在线节点"
                                 selectedKeys={hop.nodes.map(String)}

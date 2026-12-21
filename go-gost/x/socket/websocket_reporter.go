@@ -114,6 +114,7 @@ func Report(ctx context.Context, client *agent.Client) {
 func (w *WebSocketReporter) run(ctx context.Context) error {
 	flags := w.client.Protocols()
 	query := url.Values{"type": {"1"}, "version": {"1.3.0"}, "http": {strconv.Itoa(flags.HTTP)}, "tls": {strconv.Itoa(flags.TLS)}, "socks": {strconv.Itoa(flags.Socks)}}
+	query.Set("ptls", "1")
 	endpoint := url.URL{Scheme: "wss", Host: w.client.Address(), Path: "/system-info", RawQuery: query.Encode()}
 	dialer := websocket.Dialer{HandshakeTimeout: 10 * time.Second, TLSClientConfig: w.client.TLSConfig()}
 	conn, resp, err := dialer.DialContext(ctx, endpoint.String(), nil)
@@ -206,6 +207,8 @@ func (w *WebSocketReporter) collectSystemInfo() SystemInfo {
 }
 
 func (w *WebSocketReporter) routeCommand(cmd CommandMessage) CommandResponse {
+	commandLock.Lock()
+	defer commandLock.Unlock()
 	var err error
 	var response CommandResponse
 
@@ -213,6 +216,9 @@ func (w *WebSocketReporter) routeCommand(cmd CommandMessage) CommandResponse {
 	response.RequestId = cmd.RequestId
 
 	switch cmd.Type {
+	case "UpdatePaddingScheme":
+		err = changePadding(cmd.Data)
+		response.Type = "UpdatePaddingSchemeResponse"
 	case "SwitchRelay":
 		err = switchRelay(cmd.Data)
 		response.Type = "SwitchRelayResponse"
@@ -272,7 +278,7 @@ func (w *WebSocketReporter) routeCommand(cmd CommandMessage) CommandResponse {
 		response.Type = "UnknownCommandResponse"
 	}
 
-	if err == nil && cmd.Type != "TcpPing" && cmd.Type != "SetProtocol" && cmd.Type != "SwitchRelay" {
+	if err == nil && cmd.Type != "TcpPing" && cmd.Type != "SetProtocol" && cmd.Type != "SwitchRelay" && cmd.Type != "UpdatePaddingScheme" {
 		err = saveConfig()
 	}
 	response.Success = err == nil

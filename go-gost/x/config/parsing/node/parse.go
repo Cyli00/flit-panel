@@ -19,6 +19,7 @@ import (
 	"github.com/go-gost/x/config/parsing"
 	auth_parser "github.com/go-gost/x/config/parsing/auth"
 	bypass_parser "github.com/go-gost/x/config/parsing/bypass"
+	"github.com/go-gost/x/internal/ptls"
 	tls_util "github.com/go-gost/x/internal/util/tls"
 	mdx "github.com/go-gost/x/metadata"
 	mdutil "github.com/go-gost/x/metadata/util"
@@ -107,12 +108,14 @@ func ParseNode(hop string, cfg *config.NodeConfig, log logger.Logger) (*chain.No
 	}
 
 	transportType := cfg.Dialer.Type
-	if transportType == agent.RelayProtocol {
-		tlsConfig, err = agent.RelayTLS(cfg.Name, false)
+	if transportType == agent.RelayProtocol || transportType == ptls.Protocol {
+		tlsConfig, err = agent.RelayTLS(cfg.Name, false, transportType == ptls.Protocol)
 		if err != nil {
 			return nil, err
 		}
-		transportType = "tls"
+		if transportType == agent.RelayProtocol {
+			transportType = "tls"
+		}
 	}
 	var ppv int
 	if nm != nil {

@@ -81,6 +81,16 @@ final class LiveAgent implements AutoCloseable {
         }
     }
 
+    void reload() throws Exception {
+        var signal = new ProcessBuilder("kill","-HUP",String.valueOf(process.pid())).start();
+        try {
+            assertTrue(signal.waitFor(3,TimeUnit.SECONDS));
+            assertEquals(0,signal.exitValue());
+        } finally {
+            signal.destroyForcibly();
+        }
+    }
+
     void renew() throws Exception {
         byte[] before = Files.readAllBytes(dir.resolve("config.json"));
         cli(dir, "", true, "-renew");
