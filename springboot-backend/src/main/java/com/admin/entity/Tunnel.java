@@ -59,6 +59,9 @@ public class Tunnel extends BaseEntity {
      */
     private String protocol;
 
+    @com.baomidou.mybatisplus.annotation.TableField(exist = false)
+    private java.util.List<com.admin.service.RelayPaths.Hop> hops;
+
     /**
      * 流量倍率
      */

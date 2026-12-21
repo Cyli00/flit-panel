@@ -597,6 +597,9 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
      * @param forward 转发对象
      * @param userId 用户ID
      */
+    @jakarta.annotation.Resource
+    private com.admin.service.RelayDeploy relayDeploy;
+
     private void deleteGostServicesForForward(Forward forward, Long userId) {
         Tunnel tunnel = tunnelService.getById(forward.getTunnelId());
         if (tunnel == null) return;
@@ -609,6 +612,11 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         if (userTunnel == null) return;
 
         String serviceName = buildServiceName(forward.getId(), userId, userTunnel.getId());
+        if (com.admin.service.RelayPaths.managed(tunnel)) {
+            R result = relayDeploy.remove(forward, tunnel, serviceName, userTunnel.getSpeedId(), R::ok);
+            if (result.getCode() != 0) throw new IllegalStateException(result.getMsg());
+            return;
+        }
 
         // 删除主服务
         GostUtil.DeleteService(inNode.getId(), serviceName);

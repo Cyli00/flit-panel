@@ -52,6 +52,7 @@ interface Forward {
   tunnelId: number;
   tunnelName: string;
   inIp: string;
+  ports?: { nodeId: number; ip: string; port: number; hop: number }[];
   inPort: number;
   remoteAddr: string;
   interfaceName?: string;
@@ -1246,6 +1247,12 @@ export default function ForwardPage() {
                 </div>
               </div>
               
+              {forward.ports?.slice(1).map(p => (
+                <button type="button" key={p.nodeId} className="block w-full truncate rounded bg-default-50 px-2 py-1 text-left text-xs"
+                  onClick={() => showAddressModal(p.ip, p.port, p.hop ? "节点端口" : "入口端口")}>
+                  {p.hop ? `第 ${p.hop} 跳 · #${p.nodeId}` : "其他入口"}　{formatInAddress(p.ip, p.port)}
+                </button>
+              ))}
               <div 
                 className={`cursor-pointer px-2 py-1 bg-default-50 dark:bg-default-100/50 rounded border border-default-200 dark:border-default-300 transition-colors duration-200 ${
                   hasMultipleAddresses(forward.remoteAddr) ? 'hover:bg-default-100 dark:hover:bg-default-200/50' : ''
@@ -2158,4 +2165,4 @@ export default function ForwardPage() {
       </div>
     
   );
-} 
+}

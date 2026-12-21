@@ -24,6 +24,7 @@ import {
 } from "@/api";
 
 interface Node {
+  portRange?: string;
   id: number;
   name: string;
   ip: string;
@@ -50,6 +51,7 @@ interface Node {
 }
 
 interface NodeForm {
+  portRange?: string;
   id: number | null;
   name: string;
   ipString: string;
@@ -451,6 +453,7 @@ export default function NodePage() {
       serverIp: node.serverIp || '',
       portSta: node.portSta,
       portEnd: node.portEnd,
+      portRange: node.portRange === `${node.portSta}-${node.portEnd}` ? "" : node.portRange ?? "",
       http: typeof node.http === 'number' ? node.http : 1,
       tls: typeof node.tls === 'number' ? node.tls : 1,
       socks: typeof node.socks === 'number' ? node.socks : 1
@@ -576,6 +579,7 @@ export default function NodePage() {
         serverIp: form.serverIp,
         portSta: form.portSta,
         portEnd: form.portEnd,
+        portRange: form.portRange,
         http: form.http,
         tls: form.tls,
         socks: form.socks
@@ -595,6 +599,7 @@ export default function NodePage() {
               serverIp: form.serverIp,
               portSta: form.portSta,
               portEnd: form.portEnd,
+              portRange: form.portRange,
               http: form.http,
               tls: form.tls,
               socks: form.socks
@@ -720,7 +725,7 @@ export default function NodePage() {
                     </div>
                     <div className="flex justify-between text-sm">
                       <span className="text-default-600">端口</span>
-                      <span className="text-xs">{node.portSta}-{node.portEnd}</span>
+                      <span className="text-xs break-all">{node.portRange || `${node.portSta}-${node.portEnd}`}</span>
                     </div>
                     <div className="flex justify-between text-sm">
                       <span className="text-default-600">版本</span>
@@ -948,7 +953,10 @@ export default function NodePage() {
                   />
                 </div>
 
-                {/* 屏蔽协议 */}
+                <Input label="自定义可用端口" placeholder="1000-2000,8443" variant="bordered"
+                  description="填写后覆盖起止端口，留空使用连续范围"
+                  maxLength={1024} value={form.portRange ?? ""}
+                  onValueChange={portRange => setForm(prev => ({ ...prev, portRange }))} />
                 <div className="mt-1">
                   <div className="text-sm font-medium text-default-700">屏蔽协议</div>
                   <div className="text-xs text-default-500 mb-2">开启开关以屏蔽对应协议</div>

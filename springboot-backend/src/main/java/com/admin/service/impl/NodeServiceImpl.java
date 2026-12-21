@@ -73,6 +73,9 @@ public class NodeServiceImpl extends ServiceImpl<NodeMapper, Node> implements No
     private TunnelMapper tunnelMapper;
 
     @Resource
+    private com.admin.service.RelayPaths paths;
+
+    @Resource
     private TransactionTemplate transactions;
 
     @Resource
@@ -174,6 +177,7 @@ public class NodeServiceImpl extends ServiceImpl<NodeMapper, Node> implements No
      */
     @Override
     public R deleteNode(Long id) {
+        if (paths.references(id)) return R.err("节点正在隧道链中使用");
         // 1. 验证节点是否存在
         Node node = this.getById(id);
         if (node == null) {
@@ -224,6 +228,7 @@ public class NodeServiceImpl extends ServiceImpl<NodeMapper, Node> implements No
         
         // 验证端口范围
         validatePortRange(node.getPortSta(), node.getPortEnd());
+        com.admin.service.RelayPaths.normalize(node);
         
         // 设置默认属性
         node.setSecret("unbound:" + java.util.UUID.randomUUID().toString().replace("-", ""));
@@ -251,11 +256,18 @@ public class NodeServiceImpl extends ServiceImpl<NodeMapper, Node> implements No
         node.setServerIp(nodeUpdateDto.getServerIp());
         node.setPortSta(nodeUpdateDto.getPortSta());
         node.setPortEnd(nodeUpdateDto.getPortEnd());
+        node.setPortRange(nodeUpdateDto.getPortRange());
+        if (node.getPortRange() == null) {
+            Node prior = getById(node.getId());
+            if (prior != null && Objects.equals(prior.getPortSta(), node.getPortSta())
+                    && Objects.equals(prior.getPortEnd(), node.getPortEnd())) node.setPortRange(prior.getPortRange());
+        }
         node.setHttp(nodeUpdateDto.getHttp());
         node.setTls(nodeUpdateDto.getTls());
         node.setSocks(nodeUpdateDto.getSocks());
         // 验证端口范围
         validatePortRange(node.getPortSta(), node.getPortEnd());
+        com.admin.service.RelayPaths.normalize(node);
         
         node.setUpdatedTime(System.currentTimeMillis());
         return node;

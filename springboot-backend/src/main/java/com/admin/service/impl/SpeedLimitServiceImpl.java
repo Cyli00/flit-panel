@@ -5,12 +5,10 @@ import com.admin.common.dto.SpeedLimitDto;
 import com.admin.common.dto.SpeedLimitUpdateDto;
 import com.admin.common.lang.R;
 import com.admin.common.utils.GostUtil;
-import com.admin.entity.Node;
 import com.admin.entity.SpeedLimit;
 import com.admin.entity.Tunnel;
 import com.admin.entity.UserTunnel;
 import com.admin.mapper.SpeedLimitMapper;
-import com.admin.service.NodeService;
 import com.admin.service.SpeedLimitService;
 import com.admin.service.TunnelService;
 import com.admin.service.UserTunnelService;
@@ -77,7 +75,7 @@ public class SpeedLimitServiceImpl extends ServiceImpl<SpeedLimitMapper, SpeedLi
     private TunnelService tunnelService;
 
     @Autowired
-    private NodeService nodeService;
+    private com.admin.service.RelayPaths paths;
 
     @Autowired
     private UserTunnelService userTunnelService;
@@ -286,52 +284,27 @@ public class SpeedLimitServiceImpl extends ServiceImpl<SpeedLimitMapper, SpeedLi
      * @return 操作结果响应
      */
     private R addGostLimiter(SpeedLimit speedLimit, Tunnel tunnel) {
-        String speedInMBps = convertBitsToMBps(speedLimit.getSpeed());
-        Node node = nodeService.getNodeById(tunnel.getInNodeId());
-        
-        GostDto gostResult = GostUtil.AddLimiters(
-           node.getId(),
-            speedLimit.getId(), 
-            speedInMBps
-        );
-        
-        return isGostOperationSuccess(gostResult) ? R.ok() : R.err(gostResult.getMsg());
+        return updateGostLimiter(speedLimit, tunnel);
     }
 
-    /**
-     * 更新Gost限速器
-     * 
-     * @param speedLimit 限速规则对象
-     * @param tunnel 隧道对象
-     * @return 操作结果响应
-     */
     private R updateGostLimiter(SpeedLimit speedLimit, Tunnel tunnel) {
-        String speedInMBps = convertBitsToMBps(speedLimit.getSpeed());
-        Node node = nodeService.getNodeById(tunnel.getInNodeId());
-
-        // 尝试更新限速器
-        GostDto gostResult = GostUtil.UpdateLimiters(node.getId(), speedLimit.getId(), speedInMBps);
-        
-        // 如果限速器不存在，则创建新的
-        if (gostResult.getMsg().contains(GOST_NOT_FOUND_MSG)) {
-            gostResult = GostUtil.AddLimiters(node.getId(), speedLimit.getId(), speedInMBps);
+        String speed = convertBitsToMBps(speedLimit.getSpeed());
+        for (Long id : paths.entries(tunnel)) {
+            GostDto reply = GostUtil.UpdateLimiters(id, speedLimit.getId(), speed);
+            if (reply.getMsg().contains(GOST_NOT_FOUND_MSG))
+                reply = GostUtil.AddLimiters(id, speedLimit.getId(), speed);
+            if (!isGostOperationSuccess(reply)) return R.err(reply.getMsg());
         }
-        
-        return isGostOperationSuccess(gostResult) ? R.ok() : R.err(gostResult.getMsg());
+        return R.ok();
     }
 
-    /**
-     * 删除Gost限速器
-     * 
-     * @param speedLimitId 限速规则ID
-     * @param tunnel 隧道对象
-     * @return 操作结果响应
-     */
     private R deleteGostLimiter(Long speedLimitId, Tunnel tunnel) {
-        Node node = nodeService.getNodeById(tunnel.getInNodeId());
-        GostDto gostResult = GostUtil.DeleteLimiters(node.getId(), speedLimitId);
-        
-        return isGostOperationSuccess(gostResult) ? R.ok() : R.err(gostResult.getMsg());
+        for (Long id : paths.entries(tunnel)) {
+            GostDto reply = GostUtil.DeleteLimiters(id, speedLimitId);
+            if (!isGostOperationSuccess(reply) && !reply.getMsg().contains(GOST_NOT_FOUND_MSG))
+                return R.err(reply.getMsg());
+        }
+        return R.ok();
     }
 
     /**

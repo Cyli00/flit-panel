@@ -36,6 +36,8 @@ public class Node extends BaseEntity {
 
     private Integer portEnd;
 
+    private String portRange;
+
     private Integer http;
 
     private Integer tls;

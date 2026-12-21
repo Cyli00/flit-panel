@@ -1042,6 +1042,62 @@ class PanelIT {
         }
     }
 
+    @Test
+    @EnabledIfEnvironmentVariable(named = "FLIT_AGENT_BIN", matches = ".+")
+    void relayPath(@org.junit.jupiter.api.io.TempDir java.nio.file.Path temp) throws Exception {
+        useTestAgentPort();
+        var agents = new java.util.ArrayList<LiveAgent>();
+        long[] ids = new long[7];
+        try (var echo = new java.net.ServerSocket(0, 8, java.net.InetAddress.getByName("127.0.0.1"));
+             var udp = new java.net.DatagramSocket(echo.getLocalPort(), echo.getInetAddress())) {
+            for (int i = 0; i < ids.length; i++) {
+                String secret = UUID.randomUUID().toString();
+                int port = 19000 + i * 10;
+                ids[i] = insert("INSERT INTO node(name,secret,ip,server_ip,port_sta,port_end,port_range,created_time,status) VALUES(?,?,'127.0.0.1','127.0.0.1',?,?,?,1,0)",
+                        "hop" + i, secret, port, port + 8, port + "," + (port + 5) + "-" + (port + 8));
+                LiveAgent agent = new LiveAgent(temp.resolve("hop" + i), LEGACY_PORT, secret);
+                agents.add(agent);
+                agent.start(true);
+                online(ids[i], agent, "1.2.4");
+                agent.migrate(invitation(ids[i]));
+                online(ids[i], agent, "1.3.0");
+            }
+            String token = adminToken();
+            var groups = java.util.List.of(
+                    Map.of("nodes", java.util.List.of(ids[0], ids[1]), "strategy", "fifo"),
+                    Map.of("nodes", java.util.List.of(ids[2], ids[3]), "strategy", "fifo"),
+                    Map.of("nodes", java.util.List.of(ids[4]), "strategy", "round"),
+                    Map.of("nodes", java.util.List.of(ids[5], ids[6]), "strategy", "rand"));
+            var tunnel = post("/api/v1/tunnel/create", token, Map.of("name","path","type",2,"flow",1,
+                    "inNodeId",ids[0],"outNodeId",ids[5],"protocol","flit-tls","hops",groups));
+            assertEquals(0, tunnel.getIntValue("code"), tunnel.getString("msg"));
+            long t = jdbc.queryForObject("SELECT id FROM tunnel WHERE name='path'", Long.class);
+            String address = "127.0.0.1:" + echo.getLocalPort();
+            assertNotEquals(0, post("/api/v1/forward/create", token, Map.of("name","gap","tunnelId",t,
+                    "inPort",19002,"remoteAddr",address)).getIntValue("code"));
+            var created = post("/api/v1/forward/create", token, Map.of("name","path","tunnelId",t,"remoteAddr",address));
+            assertEquals(0, created.getIntValue("code"), created.getString("msg"));
+            long id = jdbc.queryForObject("SELECT id FROM forward WHERE tunnel_id=?", Long.class,t);
+            assertEquals(7, jdbc.queryForObject("SELECT COUNT(*) FROM forward_port WHERE forward_id=?", Integer.class,id));
+            LiveAgent.tcpRoundTrip(19000, echo);
+            LiveAgent.udpRoundTrip(19010, udp);
+            var action = Map.of("id",id);
+            assertEquals(0, post("/api/v1/forward/pause", token, action).getIntValue("code"));
+            for (int i = 0; i < ids.length; i++) LiveAgent.assertPortClosed(19000 + i * 10);
+            assertEquals(0, post("/api/v1/forward/resume", token, action).getIntValue("code"));
+            agents.get(2).close();
+            offline(ids[2]);
+            LiveAgent.tcpRoundTrip(19010, echo);
+            LiveAgent.udpRoundTrip(19000, udp);
+            agents.get(2).start(false);
+            online(ids[2], agents.get(2), "1.3.0");
+            assertEquals(0, post("/api/v1/forward/delete", token, action).getIntValue("code"));
+            for (int i = 0; i < ids.length; i++) LiveAgent.assertPortClosed(19000 + i * 10);
+        } finally {
+            for (LiveAgent agent : agents) agent.close();
+        }
+    }
+
     private WebSocketSession monitor(String ticket, TextWebSocketHandler handler) throws Exception {
         WebSocketHttpHeaders headers = new WebSocketHttpHeaders();
         headers.setSecWebSocketProtocol(List.of("flit.monitor.v1", ticket));

@@ -32,6 +32,8 @@ public class NodeUpdateDto {
     @Max(value = 65535, message = "结束端口不能超过65535")
     private Integer portEnd;
 
+    private String portRange;
+
     @Min(0)
     @Max(1)
     private Integer http;
@@ -41,4 +43,4 @@ public class NodeUpdateDto {
     @Min(0)
     @Max(1)
     private Integer socks;
-} 
+}

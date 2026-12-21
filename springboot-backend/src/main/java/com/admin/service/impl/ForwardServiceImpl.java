@@ -76,6 +76,15 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
     @Resource
     NodeService nodeService;
 
+    @Resource
+    RelayPaths paths;
+
+    @Resource
+    RelayDeploy deploy;
+
+    @Resource
+    org.springframework.transaction.support.TransactionTemplate transactions;
+
 
     @Override
     public R createForward(ForwardDto forwardDto) {
@@ -110,7 +119,11 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
         // 5. 创建并保存Forward对象（写库后才释放端口预留）
         Forward forward = createForwardEntity(forwardDto, currentUser, portAllocation);
         try {
-            if (!this.save(forward)) {
+            if (!Boolean.TRUE.equals(transactions.execute(status -> {
+                if (!this.save(forward)) return false;
+                paths.bind(forward, tunnel, portAllocation.extra);
+                return true;
+            }))) {
                 return R.err("端口转发创建失败");
             }
         } finally {
@@ -125,7 +138,13 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
         }
 
         // 7. 调用Gost服务创建转发
-        R gostResult = createGostServices(forward, tunnel, permissionResult.getLimiter(), nodeInfo, permissionResult.getUserTunnel());
+        R gostResult;
+        try {
+            gostResult = createGostServices(forward, tunnel, permissionResult.getLimiter(), nodeInfo, permissionResult.getUserTunnel());
+        } catch (RuntimeException error) {
+            this.removeById(forward.getId());
+            throw error;
+        }
 
         if (gostResult.getCode() != 0) {
             this.removeById(forward.getId());
@@ -146,6 +165,7 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
             forwardList = baseMapper.selectAllForwardsWithTunnel();
         }
 
+        paths.attach(forwardList, currentUser.getRoleId() == ADMIN_ROLE_ID);
         return R.ok(forwardList);
     }
 
@@ -188,6 +208,8 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
             return R.err("隧道已禁用，无法更新转发");
         }
         boolean tunnelChanged = isTunnelChanged(existForward, forwardUpdateDto);
+        if (tunnelChanged && (RelayPaths.managed(tunnel) || RelayPaths.managed(validateTunnel(existForward.getTunnelId()))))
+            return R.err("跨链路迁移请先创建新转发，验证后删除旧转发");
         // 4. 检查权限和限制
         UserPermissionResult permissionResult = null;
         if (tunnelChanged) {
@@ -260,6 +282,19 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
     private R applyForwardUpdate(ForwardUpdateDto forwardUpdateDto, Forward existForward, Tunnel tunnel, boolean tunnelChanged,
                                  UserPermissionResult permissionResult, UserTunnel userTunnel, List<PortAllocation> reservations) {
         Forward updatedForward = updateForwardEntity(forwardUpdateDto, existForward, tunnel, reservations);
+        if (RelayPaths.managed(tunnel)) {
+            String name = buildServiceName(existForward.getId(), existForward.getUserId(), userTunnel);
+            updatedForward.setOutPort(existForward.getOutPort());
+            return deploy.edit(existForward, updatedForward, tunnel, name, userTunnel == null ? null : userTunnel.getSpeedId(),
+                    () -> transactions.execute(status -> {
+                        var extra = paths.ports(existForward.getId());
+                        extra.remove(tunnel.getInNodeId());
+                        extra.remove(tunnel.getOutNodeId());
+                        if (!this.updateById(updatedForward)) return R.err("转发已变化");
+                        paths.rebind(updatedForward, tunnel, extra);
+                        return R.ok();
+                    }));
+        }
 
         // 7. 获取所需的节点信息
         NodeInfo nodeInfo = getRequiredNodes(tunnel);
@@ -282,7 +317,11 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
         }
         updatedForward.setStatus(1);
         // 9. 保存更新
-        boolean result = this.updateById(updatedForward);
+        boolean result = Boolean.TRUE.equals(transactions.execute(status -> {
+            if (!this.updateById(updatedForward)) return false;
+            paths.rebind(updatedForward, tunnel, Map.of());
+            return true;
+        }));
         return result ? R.ok("端口转发更新成功") : R.err("端口转发更新失败");
     }
 
@@ -332,6 +371,10 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
         }
 
         // 6. 调用Gost服务删除转发
+        if (RelayPaths.managed(tunnel))
+            return deploy.remove(forward, tunnel, buildServiceName(id, forward.getUserId(), userTunnel),
+                    userTunnel == null ? null : userTunnel.getSpeedId(),
+                    () -> this.removeById(id) ? R.ok() : R.err("删除转发失败"));
         R gostResult = deleteGostServices(forward, tunnel, nodeInfo, userTunnel);
         if (gostResult.getCode() != 0) {
             return gostResult;
@@ -473,6 +516,12 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
 
         // 8. 调用Gost服务
         String serviceName = buildServiceName(forward.getId(), forward.getUserId(), userTunnel);
+        if (RelayPaths.managed(tunnel)) {
+            if (targetStatus == forward.getStatus()) return R.ok();
+            return deploy.status(tunnel, serviceName, targetStatus == 1, () ->
+                    this.update(new UpdateWrapper<Forward>().eq("id", id).set("status", targetStatus)
+                            .set("updated_time", System.currentTimeMillis())) ? R.ok() : R.err("状态更新失败"));
+        }
         GostDto gostResult;
 
         if ("PauseService".equals(gostMethod)) {
@@ -975,6 +1024,15 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
     private PortAllocation allocatePorts(Tunnel tunnel, Integer specifiedInPort, Long excludeForwardId) {
         synchronized (PORT_ALLOCATION_LOCK) {
             PortAllocation allocation = allocatePortsLocked(tunnel, specifiedInPort, excludeForwardId);
+            if (!allocation.isHasError() && RelayPaths.managed(tunnel) && excludeForwardId == null) {
+                for (var hop : paths.load(tunnel.getId())) for (Long node : hop.nodes()) {
+                    if (node.equals(tunnel.getInNodeId()) || node.equals(tunnel.getOutNodeId())) continue;
+                    Integer port = allocatePortForNode(node, null);
+                    if (port == null) return PortAllocation.error("节点 " + node + " 端口已用完");
+                    allocation.extra.put(node, port);
+                }
+                allocation.extra.forEach(this::reservePort);
+            }
             if (!allocation.isHasError()) {
                 reservePort(tunnel.getInNodeId(), allocation.getInPort());
                 allocation.setReservedInNodeId(tunnel.getInNodeId());
@@ -1000,6 +1058,7 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
         }
         synchronized (PORT_ALLOCATION_LOCK) {
             removeReservation(allocation.getReservedInNodeId(), allocation.getInPort());
+            allocation.extra.forEach(this::removeReservation);
             removeReservation(allocation.getReservedOutNodeId(), allocation.getOutPort());
         }
     }
@@ -1114,6 +1173,7 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
      */
     private R createGostServices(Forward forward, Tunnel tunnel, Integer limiter, NodeInfo nodeInfo, UserTunnel userTunnel) {
         String serviceName = buildServiceName(forward.getId(), forward.getUserId(), userTunnel);
+        if (RelayPaths.managed(tunnel)) return deploy.create(forward, tunnel, serviceName, limiter);
 
         // 隧道转发需要创建链和远程服务
         if (tunnel.getType() == TUNNEL_TYPE_TUNNEL_FORWARD) {
@@ -1403,7 +1463,7 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
         }
 
         // 检查端口是否在节点允许的范围内
-        if (port < inNode.getPortSta() || port > inNode.getPortEnd()) {
+        if (port < 1 || port > 65535 || !RelayPaths.allowed(inNode).get(port)) {
             return false;
         }
 
@@ -1446,7 +1506,8 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
         Set<Integer> usedPorts = getAllUsedPortsOnNode(nodeId, excludeForwardId);
 
         // 在节点端口范围内寻找未使用的端口
-        for (int port = node.getPortSta(); port <= node.getPortEnd(); port++) {
+        BitSet available = RelayPaths.allowed(node);
+        for (int port = available.nextSetBit(1); port >= 0; port = available.nextSetBit(port + 1)) {
             if (!usedPorts.contains(port)) {
                 return port;
             }
@@ -1463,6 +1524,7 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
      */
     private Set<Integer> getAllUsedPortsOnNode(Long nodeId, Long excludeForwardId) {
         Set<Integer> usedPorts = new HashSet<>();
+        usedPorts.addAll(paths.used(nodeId, excludeForwardId));
 
         // 0. 其他请求已预留、尚未写库的端口（调用方持有 PORT_ALLOCATION_LOCK）
         synchronized (PORT_ALLOCATION_LOCK) {
@@ -1592,6 +1654,7 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
         // 已在进程内预留端口的节点，用于写库后释放
         private Long reservedInNodeId;
         private Long reservedOutNodeId;
+        private final Map<Long,Integer> extra = new LinkedHashMap<>();
 
         private PortAllocation(boolean hasError, String errorMessage, Integer inPort, Integer outPort) {
             this.hasError = hasError;

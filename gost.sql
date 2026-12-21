@@ -60,6 +60,7 @@ CREATE TABLE `node` (
   `server_ip` varchar(100) NOT NULL,
   `port_sta` int(10) NOT NULL,
   `port_end` int(10) NOT NULL,
+  `port_range` varchar(1024) DEFAULT NULL,
   `version` varchar(100) DEFAULT NULL,
   `http` int(10) NOT NULL DEFAULT '0',
   `tls` int(10) NOT NULL DEFAULT '0',
@@ -308,7 +309,7 @@ ALTER TABLE `vite_config`
 
 CREATE TABLE IF NOT EXISTS `flow_receipt` (
   `forward_id` int NOT NULL,
-  `transport` char(3) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  `transport` varchar(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
   `batch` char(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
   `input_bytes` bigint NOT NULL,
   `output_bytes` bigint NOT NULL,
@@ -324,6 +325,30 @@ CREATE TABLE IF NOT EXISTS `subscription_key` (
   PRIMARY KEY (`user_id`),
   CONSTRAINT `fk_subscription_key_user` FOREIGN KEY (`user_id`) REFERENCES `user` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+CREATE TABLE IF NOT EXISTS chain_tunnel (
+  tunnel_id int NOT NULL,
+  inx int NOT NULL,
+  position_in_group int NOT NULL,
+  chain_type tinyint NOT NULL,
+  node_id int NOT NULL,
+  strategy varchar(16) NOT NULL,
+  protocol varchar(16) NOT NULL,
+  padding_config_id bigint DEFAULT NULL,
+  PRIMARY KEY(tunnel_id,inx,position_in_group),
+  KEY idx_chain_node(node_id),
+  KEY idx_chain_padding(padding_config_id),
+  FOREIGN KEY(tunnel_id) REFERENCES tunnel(id) ON DELETE CASCADE,
+  FOREIGN KEY(node_id) REFERENCES node(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS forward_port (
+  forward_id int NOT NULL,
+  node_id int NOT NULL,
+  port int NOT NULL,
+  PRIMARY KEY(node_id,port),
+  KEY idx_forward_port(forward_id),
+  FOREIGN KEY(forward_id) REFERENCES `forward`(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 COMMIT;
 
 /*!40101 SET CHARACTER_SET_CLIENT=@OLD_CHARACTER_SET_CLIENT */;
