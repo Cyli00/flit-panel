@@ -815,6 +815,7 @@ export default function TunnelPage() {
                         label="TCP监听地址"
                         placeholder="请输入TCP监听地址"
                         description="双栈填写 [::]，仅 IPv4 填写 0.0.0.0。"
+                        isDisabled={isEdit && form.protocol === "flit-path"}
                         value={form.tcpListenAddr}
                         onChange={(e) => setForm(prev => ({ ...prev, tcpListenAddr: e.target.value }))}
                         isInvalid={!!errors.tcpListenAddr}
@@ -830,6 +831,7 @@ export default function TunnelPage() {
                       <Input
                         label="UDP监听地址"
                         placeholder="请输入UDP监听地址"
+                        isDisabled={isEdit && form.protocol === "flit-path"}
                         value={form.udpListenAddr}
                         onChange={(e) => setForm(prev => ({ ...prev, udpListenAddr: e.target.value }))}
                         isInvalid={!!errors.udpListenAddr}
@@ -849,6 +851,7 @@ export default function TunnelPage() {
                         label="出口网卡名或 IP"
                         description="多网卡节点可指定出口，留空使用默认网卡。"
                         placeholder="请输入出口网卡名或IP"
+                        isDisabled={isEdit && form.protocol === "flit-path"}
                         value={form.interfaceName}
                         onChange={(e) => setForm(prev => ({ ...prev, interfaceName: e.target.value }))}
                         isInvalid={!!errors.interfaceName}

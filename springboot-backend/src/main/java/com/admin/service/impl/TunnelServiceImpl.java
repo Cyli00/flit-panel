@@ -195,6 +195,9 @@ public class TunnelServiceImpl extends ServiceImpl<TunnelMapper, Tunnel> impleme
             return nameValidationResult;
         }
         if (RelayPaths.managed(existingTunnel)) {
+            if (Objects.toString(existingTunnel.getInterfaceName(), "").isBlank() &&
+                    Objects.toString(tunnelUpdateDto.getInterfaceName(), "").isBlank())
+                tunnelUpdateDto.setInterfaceName(existingTunnel.getInterfaceName());
             if (!RelayPaths.PATH.equals(tunnelUpdateDto.getProtocol())) return R.err("不能直接降级多跳链路");
             if (tunnelUpdateDto.getHops() != null && !paths.load(existingTunnel.getId()).equals(tunnelUpdateDto.getHops()))
                 return R.err("请新建链路以变更路径");

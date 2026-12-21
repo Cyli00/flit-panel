@@ -1083,6 +1083,13 @@ class PanelIT {
                     "inNodeId",ids[0],"outNodeId",ids[5],"protocol","flit-tls","hops",groups));
             assertEquals(0, tunnel.getIntValue("code"), tunnel.getString("msg"));
             long t = jdbc.queryForObject("SELECT id FROM tunnel WHERE name='path'", Long.class);
+            var rename = new java.util.HashMap<String,Object>(Map.of("id",t,"name","renamed","flow",1,
+                    "protocol","flit-path","interfaceName",""));
+            for (String protocol : java.util.List.of("tcp", "udp"))
+                rename.put(protocol + "ListenAddr", jdbc.queryForObject("SELECT " + protocol + "_listen_addr FROM tunnel WHERE id=?", String.class, t));
+            assertEquals(0, post("/api/v1/tunnel/update",token,rename).getIntValue("code"));
+            rename.put("interfaceName", "eth9");
+            assertNotEquals(0, post("/api/v1/tunnel/update",token,rename).getIntValue("code"));
             String address = "127.0.0.1:" + echo.getLocalPort();
             assertNotEquals(0, post("/api/v1/forward/create", token, Map.of("name","gap","tunnelId",t,
                     "inPort",19002,"remoteAddr",address)).getIntValue("code"));
