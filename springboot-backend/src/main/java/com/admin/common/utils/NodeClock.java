@@ -29,12 +29,19 @@ final class NodeClock {
         return JSON.toJSONString(Map.of("type", "ClockProbe", "requestId", pending));
     }
 
+    private static Long timestamp(Object value) {
+        if (!(value instanceof Long || value instanceof Integer)) return null;
+        long millis = ((Number) value).longValue();
+        return millis >= -62135596800000L && millis <= 253402300799999L ? millis : null;
+    }
+
     synchronized void accept(JSONObject response, long now, long tick) {
         if (pending == null || !pending.equals(response.get("requestId"))) return;
         pending = null;
-        if (!Boolean.TRUE.equals(response.get("success")) || !(response.get("data") instanceof JSONObject data)
-                || !(data.get("receivedAt") instanceof Long received) || !(data.get("sentAt") instanceof Long sent)
-                || received <= 0 || sent < received || sent > 253402300799999L) return;
+        if (!Boolean.TRUE.equals(response.get("success")) || !(response.get("data") instanceof JSONObject data)) return;
+        Long received = timestamp(data.get("receivedAt"));
+        Long sent = timestamp(data.get("sentAt"));
+        if (received == null || sent == null || sent < received) return;
 
         long elapsed = TimeUnit.NANOSECONDS.toMillis(tick - sentTick);
         long rtt = elapsed - (sent - received);

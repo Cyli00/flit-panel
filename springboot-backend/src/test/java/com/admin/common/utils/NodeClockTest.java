@@ -29,6 +29,14 @@ class NodeClockTest {
         assertNull(clock.current(106_000_000_000L));
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(longs = {-2208988800000L, -1, 0, 1, 2147483647L})
+    void reportsResetClockFromWire(long millis) {
+        var wire = JSON.toJSONString(reply(0, millis - NOW, millis - NOW));
+        clock.accept(JSON.parseObject(wire), NOW + 20, 20_000_000L);
+        assertEquals(new NodeClock.Sample(millis - NOW - 10, 20), clock.current(20_000_000L));
+    }
+
     @Test
     void ignoresUnsolicitedRepeatedAndSupersededResponses() {
         var expired = reply(0, 10, 10);
