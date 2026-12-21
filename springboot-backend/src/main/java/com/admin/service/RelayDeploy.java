@@ -26,9 +26,8 @@ public class RelayDeploy {
     private final NodeMapper nodes;
     private final PaddingPolicies policies;
 
-    private Map<String,Object> transport(Tunnel tunnel, RelayPaths.Hop hop) {
-        if (!RelayPaths.managed(tunnel)) return Map.of("type", tunnel.getProtocol());
-        if (hop.paddingConfigId() == null) return Map.of("type", "flit-tls");
+    private Map<String,Object> transport(RelayPaths.Hop hop) {
+        if (hop.paddingConfigId() == null) return Map.of("type", hop.transport());
         return Map.of("type", hop.transport(), "metadata", Map.of("scheme", policies.current(hop.paddingConfigId()).text()));
     }
 
@@ -118,7 +117,7 @@ public class RelayDeploy {
                                      Map<Long,Integer> ports, Map<Long,Node> members) {
         boolean managed = RelayPaths.managed(t);
         var targets = new ArrayList<JSONObject>();
-        var dialer = new JSONObject(transport(t, next));
+        var dialer = new JSONObject(transport(next));
         if ("quic".equals(t.getProtocol())) dialer.put("metadata", Map.of("keepAlive", true, "ttl", "10s"));
         Map<String,Object> connector = next.paddingConfigId() == null ? Map.of("type","relay")
                 : Map.of("type","relay","metadata",Map.of("nodelay",true,"connectTimeout","10s"));
@@ -195,7 +194,7 @@ public class RelayDeploy {
                     JSONObject service = new JSONObject();
                     service.put("name", name + "_tls");
                     service.put("addr", ":" + (managed ? ports.get(id) : f.getOutPort()));
-                    service.put("listener", transport(t, hops.get(i)));
+                    service.put("listener", transport(hops.get(i)));
                     var handler = new JSONObject();
                     handler.put("type", "relay");
                     if (hops.get(i).paddingConfigId() != null)

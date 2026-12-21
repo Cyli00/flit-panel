@@ -19,18 +19,22 @@ import java.util.*;
 @RequiredArgsConstructor
 public class RelayPaths {
     public static final String PATH = "flit-path";
+    private static final Set<String> TRANSPORTS = Set.of("ptls", "tls", "wss", "tcp", "mwss", "mtcp");
     private final JdbcTemplate jdbc;
     private final NodeMapper nodes;
     private final PaddingPolicies policies;
 
-    public record Hop(List<Long> nodes, String strategy, Long paddingConfigId, Boolean reuse) {
+    public static boolean selectable(String protocol) {
+        return protocol != null && TRANSPORTS.contains(protocol);
+    }
+
+    public record Hop(List<Long> nodes, String strategy, String protocol, Long paddingConfigId, Boolean reuse) {
         public Hop {
             reuse = Boolean.TRUE.equals(reuse);
         }
 
         public String transport() {
-            if (paddingConfigId == null) return AgentPeers.PROTOCOL;
-            return reuse ? AgentPeers.POOL : "ptls";
+            return reuse ? AgentPeers.POOL : protocol;
         }
     }
     public record Port(long nodeId, String ip, int port, int hop, String nodeName) {}
@@ -97,13 +101,18 @@ public class RelayPaths {
                     hop.strategy == null || !Set.of("fifo", "round", "rand").contains(hop.strategy))
                 throw new RequestRejectedException("每跳请选择 1 至 8 个节点和有效策略");
             if (hop.nodes.stream().anyMatch(Objects::isNull)) throw new RequestRejectedException("节点 ID 不能为空");
-            if (hop.reuse && hop.paddingConfigId == null) throw new RequestRejectedException("连接复用需要选择 PTLS 策略");
-            if (hop.paddingConfigId != null) {
-                if (i == 0) throw new RequestRejectedException("首个入口不接受节点间策略");
+            if (i == 0 && hop.protocol != null)
+                throw new RequestRejectedException("首个入口不接受节点间协议");
+            if (i > 0 && !selectable(hop.protocol) && !(managed(tunnel) && AgentPeers.PROTOCOL.equals(hop.protocol)))
+                throw new RequestRejectedException("请选择有效的下游协议");
+            if ("ptls".equals(hop.protocol)) {
+                if (hop.paddingConfigId == null) throw new RequestRejectedException("请选择 PTLS 的 Padding 策略");
                 policies.current(hop.paddingConfigId);
                 if (!java.util.stream.Stream.concat(hop.nodes.stream(), hops.get(i-1).nodes.stream())
-                        .allMatch(id -> com.admin.common.utils.WebSocketServer.supportsPadding(id, hop.reuse)))
+                        .allMatch(id -> WebSocketServer.supportsPadding(id, hop.reuse)))
                     throw new RequestRejectedException(hop.reuse ? "启用 PTLS 连接复用需要相邻两跳的全部节点升级并在线" : "使用 ptls 的相邻两跳都需升级 Agent 并在线");
+            } else if (hop.reuse || hop.paddingConfigId != null) {
+                throw new RequestRejectedException("仅 PTLS 支持 Padding 策略和连接复用");
             }
             for (Long id : hop.nodes) {
                 if (id < 1 || !seen.add(id) || seen.size() > 24)
@@ -112,28 +121,30 @@ public class RelayPaths {
                     throw new RequestRejectedException("链上节点必须已安全接入并在线");
             }
         }
+        if (!managed(tunnel) && !hops.getLast().protocol.equals(tunnel.getProtocol()))
+            throw new RequestRejectedException("出口协议与链路配置不匹配");
         if (!hops.getFirst().nodes.getFirst().equals(tunnel.getInNodeId()) ||
                 !hops.getLast().nodes.getFirst().equals(tunnel.getOutNodeId()))
             throw new RequestRejectedException("主入口或主出口与链路不匹配");
     }
 
-    private List<Hop> endpoints(Tunnel tunnel) {
-        var entry = new Hop(List.of(tunnel.getInNodeId()), "fifo", null, false);
+    public static List<Hop> endpoints(Tunnel tunnel, Long paddingConfigId, Boolean reuse) {
+        var entry = new Hop(List.of(tunnel.getInNodeId()), "fifo", null, null, false);
         return tunnel.getType() == 1 ? List.of(entry)
-                : List.of(entry, new Hop(List.of(tunnel.getOutNodeId()), "fifo", null, false));
+                : List.of(entry, new Hop(List.of(tunnel.getOutNodeId()), "fifo", tunnel.getProtocol(), paddingConfigId, reuse));
     }
 
     public List<Hop> route(Tunnel tunnel) {
-        return managed(tunnel) ? load(tunnel.getId()) : endpoints(tunnel);
+        return managed(tunnel) ? load(tunnel.getId()) : endpoints(tunnel, null, false);
     }
 
     public void save(Tunnel tunnel) {
-        var hops = managed(tunnel) ? tunnel.getHops() : endpoints(tunnel);
+        var hops = managed(tunnel) ? tunnel.getHops() : route(tunnel);
         jdbc.update("DELETE FROM chain_tunnel WHERE tunnel_id=?", tunnel.getId());
         for (int i = 0; i < hops.size(); i++) {
             Hop hop = hops.get(i);
             int role = i == 0 ? 1 : i == hops.size() - 1 ? 3 : 2;
-            String protocol = i == 0 ? "tcp" : managed(tunnel) ? hop.transport() : tunnel.getProtocol();
+            String protocol = i == 0 ? "tcp" : hop.transport();
             for (int p = 0; p < hop.nodes.size(); p++)
                 jdbc.update("INSERT INTO chain_tunnel(tunnel_id,inx,position_in_group,chain_type,node_id,strategy,protocol,padding_config_id) VALUES(?,?,?,?,?,?,?,?)",
                         tunnel.getId(), i, p, role, hop.nodes.get(p), hop.strategy, protocol, hop.paddingConfigId);
@@ -144,9 +155,12 @@ public class RelayPaths {
         var groups = new ArrayList<Hop>();
         jdbc.query("SELECT * FROM chain_tunnel WHERE tunnel_id=? ORDER BY inx,position_in_group", rs -> {
             int index = rs.getInt("inx");
-            if (index == groups.size())
-                groups.add(new Hop(new ArrayList<>(), rs.getString("strategy"), rs.getObject("padding_config_id", Long.class),
-                        AgentPeers.POOL.equals(rs.getString("protocol"))));
+            if (index == groups.size()) {
+                String protocol = rs.getString("protocol");
+                boolean reuse = AgentPeers.POOL.equals(protocol);
+                groups.add(new Hop(new ArrayList<>(), rs.getString("strategy"), index == 0 ? null : reuse ? "ptls" : protocol,
+                        rs.getObject("padding_config_id", Long.class), reuse));
+            }
             groups.get(index).nodes.add(rs.getLong("node_id"));
         }, id);
         if (groups.size() < 2) throw new RequestRejectedException("链路配置不完整");

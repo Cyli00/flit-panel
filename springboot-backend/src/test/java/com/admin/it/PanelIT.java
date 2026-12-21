@@ -1129,16 +1129,49 @@ class PanelIT {
             if (padded) {
                 var saved = postOk("/api/v1/padding/save", token, Map.of("name","test","mode","pool","poolSize",3,"minutes",0));
                 policy = saved.getJSONArray("data").getJSONObject(0);
+                var direct = new java.util.HashMap<String,Object>(Map.of("name","direct","type",2,"flow",1,
+                        "inNodeId",ids[0],"outNodeId",ids[5]));
+                for (String invalid : java.util.List.of("flit-tls","mtls","quic","ptls-pool","ptls")) {
+                    direct.put("protocol",invalid);
+                    assertNotEquals(0,post("/api/v1/tunnel/create",token,direct).getIntValue("code"));
+                }
+                direct.put("protocol","tls");
+                direct.put("reuse",true);
+                assertNotEquals(0,post("/api/v1/tunnel/create",token,direct).getIntValue("code"));
+                direct.put("protocol","ptls");
+                direct.put("paddingConfigId",policy.getLong("id"));
+                direct.put("reuse",reuse);
+                postOk("/api/v1/tunnel/create",token,direct);
+                var created = postOk("/api/v1/tunnel/list",token,Map.of()).getJSONArray("data").getJSONObject(0);
+                var exit = created.getJSONArray("hops").getJSONObject(1);
+                assertEquals("ptls",exit.getString("protocol"));
+                assertEquals(reuse,exit.getBooleanValue("reuse"));
+                postOk("/api/v1/forward/create",token,Map.of("name","direct","tunnelId",created.getLong("id"),
+                        "remoteAddr","127.0.0.1:" + echo.getLocalPort()));
+                LiveAgent.tcpRoundTrip(19000,echo);
+                LiveAgent.udpRoundTrip(19000,udp);
+                postOk("/api/v1/forward/delete",token,Map.of("id",jdbc.queryForObject("SELECT id FROM forward",Long.class)));
+                postOk("/api/v1/tunnel/delete",token,Map.of("id",created.getLong("id")));
             }
+            String middle = reuse ? "mwss" : padded ? "tcp" : "wss";
+            String last = reuse ? "mtcp" : "tls";
             var groups = java.util.List.of(
                     Map.of("nodes", java.util.List.of(ids[0], ids[1]), "strategy", "fifo"),
-                    padded ? Map.of("nodes", java.util.List.of(ids[2], ids[3]), "strategy", "fifo", "paddingConfigId", policy.getLong("id"), "reuse", reuse)
-                           : Map.of("nodes", java.util.List.of(ids[2], ids[3]), "strategy", "fifo"),
-                    Map.of("nodes", java.util.List.of(ids[4]), "strategy", "round"),
-                    Map.of("nodes", java.util.List.of(ids[5], ids[6]), "strategy", "rand"));
+                    padded ? Map.of("nodes", java.util.List.of(ids[2], ids[3]), "strategy", "fifo", "protocol","ptls","paddingConfigId", policy.getLong("id"), "reuse", reuse)
+                           : Map.of("nodes", java.util.List.of(ids[2], ids[3]), "strategy", "fifo","protocol","tcp"),
+                    Map.of("nodes", java.util.List.of(ids[4]), "strategy", "round","protocol",middle),
+                    Map.of("nodes", java.util.List.of(ids[5], ids[6]), "strategy", "rand","protocol",last));
+            assertNotEquals(0,post("/api/v1/tunnel/create", token, Map.of("name","invalid","type",2,"flow",1,
+                    "inNodeId",ids[0],"outNodeId",ids[5],"protocol","tcp","hops",groups)).getIntValue("code"));
             postOk("/api/v1/tunnel/create", token, Map.of("name","path","type",2,"flow",1,
-                    "inNodeId",ids[0],"outNodeId",ids[5],"protocol","flit-tls","hops",groups));
+                    "inNodeId",ids[0],"outNodeId",ids[5],"protocol",last,"hops",groups));
+            var route = postOk("/api/v1/tunnel/list",token,Map.of()).getJSONArray("data").getJSONObject(0).getJSONArray("hops");
+            assertEquals(middle,route.getJSONObject(2).getString("protocol"));
+            assertEquals(last,route.getJSONObject(3).getString("protocol"));
             long t = jdbc.queryForObject("SELECT id FROM tunnel WHERE name='path'", Long.class);
+            if (!padded) {
+                jdbc.update("UPDATE chain_tunnel SET protocol='flit-tls' WHERE tunnel_id=? AND inx=1", t);
+            }
             var rename = new java.util.HashMap<String,Object>(Map.of("id",t,"name","renamed","flow",1,
                     "protocol","flit-path","interfaceName",""));
             for (String protocol : java.util.List.of("tcp", "udp"))

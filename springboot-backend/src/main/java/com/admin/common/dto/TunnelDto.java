@@ -34,8 +34,9 @@ public class TunnelDto {
 
     private String interfaceName;
     
-    // 协议类型，默认为tls
     private String protocol;
+    private Long paddingConfigId;
+    private Boolean reuse;
 
     private java.util.List<com.admin.service.RelayPaths.Hop> hops;
     

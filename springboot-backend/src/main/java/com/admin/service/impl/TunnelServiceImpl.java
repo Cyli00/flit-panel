@@ -113,8 +113,12 @@ public class TunnelServiceImpl extends ServiceImpl<TunnelMapper, Tunnel> impleme
     @Override
     @org.springframework.transaction.annotation.Transactional
     public R createTunnel(TunnelDto tunnelDto) {
-        if (tunnelDto.getHops() != null && (tunnelDto.getType() != 2 ||
-                !AgentPeers.PROTOCOL.equals(tunnelDto.getProtocol()))) return R.err("链路需要双向验证");
+        boolean directPtls = tunnelDto.getType() == TUNNEL_TYPE_TUNNEL_FORWARD &&
+                "ptls".equals(tunnelDto.getProtocol()) && tunnelDto.getHops() == null;
+        if (!directPtls && (tunnelDto.getPaddingConfigId() != null || Boolean.TRUE.equals(tunnelDto.getReuse())))
+            return R.err("请仅在对应的 PTLS 链路配置策略和复用");
+        if (tunnelDto.getType() != TUNNEL_TYPE_TUNNEL_FORWARD && tunnelDto.getHops() != null)
+            return R.err("仅隧道转发支持多跳");
         // 1. 验证隧道名称唯一性
         R nameValidationResult = validateTunnelNameUniqueness(tunnelDto.getName());
         if (nameValidationResult.getCode() != 0) {
@@ -146,8 +150,10 @@ public class TunnelServiceImpl extends ServiceImpl<TunnelMapper, Tunnel> impleme
 
         // 6. 设置默认属性并保存
         setDefaultTunnelProperties(tunnel);
-        if (tunnelDto.getHops() != null) {
-            paths.validate(tunnelDto.getHops(), tunnel);
+        if (directPtls)
+            tunnel.setHops(RelayPaths.endpoints(tunnel, tunnelDto.getPaddingConfigId(), tunnelDto.getReuse()));
+        if (tunnel.getHops() != null) {
+            paths.validate(tunnel.getHops(), tunnel);
             tunnel.setProtocol(RelayPaths.PATH);
         }
         boolean result = this.save(tunnel);
@@ -206,11 +212,12 @@ public class TunnelServiceImpl extends ServiceImpl<TunnelMapper, Tunnel> impleme
             return R.err("请通过新建隧道配置链路");
         } else if (existingTunnel.getType() == TUNNEL_TYPE_TUNNEL_FORWARD) {
             String target = tunnelUpdateDto.getProtocol();
-            if (!RelayUpgrade.supported(target)) {
+            if (!Objects.equals(target, existingTunnel.getProtocol()) && !RelayPaths.selectable(target)) {
                 return R.err("无效的隧道协议");
             }
-            if (AgentPeers.PROTOCOL.equals(existingTunnel.getProtocol()) != AgentPeers.PROTOCOL.equals(target)) {
-                return R.err("请使用单独的双向验证切换，已启用的隧道不支持直接降级");
+            if ("ptls".equals(target) || (AgentPeers.PROTOCOL.equals(existingTunnel.getProtocol()) &&
+                    !AgentPeers.PROTOCOL.equals(target))) {
+                return R.err("请新建隧道以变更双向认证配置");
             }
         }
         int up = 0;
@@ -414,8 +421,7 @@ public class TunnelServiceImpl extends ServiceImpl<TunnelMapper, Tunnel> impleme
         
         // 设置协议类型（仅隧道转发需要）
         if (tunnelDto.getType() == TUNNEL_TYPE_TUNNEL_FORWARD) {
-            String protocol = StringUtils.hasText(tunnelDto.getProtocol()) ? tunnelDto.getProtocol() : AgentPeers.PROTOCOL;
-            tunnel.setProtocol(protocol);
+            tunnel.setProtocol(tunnelDto.getProtocol());
         } else {
             // 端口转发时，协议类型为null
             tunnel.setProtocol(null);
@@ -479,7 +485,7 @@ public class TunnelServiceImpl extends ServiceImpl<TunnelMapper, Tunnel> impleme
         }
         
         // 验证协议类型
-        if (!RelayUpgrade.supported(tunnel.getProtocol())) {
+        if (!RelayPaths.selectable(tunnel.getProtocol())) {
             return R.err("无效的隧道协议");
         }
 
@@ -492,10 +498,6 @@ public class TunnelServiceImpl extends ServiceImpl<TunnelMapper, Tunnel> impleme
         // 验证出口节点是否在线
         if (outNode.getStatus() != NODE_STATUS_ONLINE) {
             return R.err(ERROR_OUT_NODE_OFFLINE);
-        }
-        if (AgentPeers.PROTOCOL.equals(tunnel.getProtocol())
-                && (!RelayUpgrade.ready(outNode) || !RelayUpgrade.ready(nodeService.getById(tunnel.getInNodeId())))) {
-            return R.err("双向验证需要两端节点都已安全接入并在线");
         }
         // 设置出口参数
         tunnel.setOutNodeId(tunnelDto.getOutNodeId());

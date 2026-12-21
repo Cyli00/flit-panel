@@ -56,10 +56,6 @@ public class RelayUpgrade {
         }
     }
 
-    public static boolean supported(String protocol) {
-        return protocol != null && (EXISTING.contains(protocol) || AgentPeers.PROTOCOL.equals(protocol));
-    }
-
     public static boolean ready(Node node) {
         return node != null && Objects.equals(node.getStatus(), 1) && node.getSecret() != null
                 && node.getSecret().startsWith("mtls:");
