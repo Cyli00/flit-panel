@@ -24,6 +24,15 @@ func createServices(req createServicesRequest) error {
 		config  config.ServiceConfig
 		service service.Service
 	}
+	committed := false
+	var registeredServices []string
+	defer func() {
+		if !committed {
+			for _, ps := range parsedServices[len(registeredServices):] {
+				ps.service.Close()
+			}
+		}
+	}()
 
 	for _, serviceConfig := range req.Data {
 		name := strings.TrimSpace(serviceConfig.Name)
@@ -48,20 +57,17 @@ func createServices(req createServicesRequest) error {
 	}
 
 	// 第二阶段：注册所有服务
-	var registeredServices []string
 	for _, ps := range parsedServices {
 		if err := registry.ServiceRegistry().Register(ps.config.Name, ps.service); err != nil {
 			// 如果注册失败，回滚已注册的服务
 			for _, regName := range registeredServices {
-				if svc := registry.ServiceRegistry().Get(regName); svc != nil {
-					registry.ServiceRegistry().Unregister(regName)
-					svc.Close()
-				}
+				registry.ServiceRegistry().Unregister(regName)
 			}
 			return errors.New("service " + ps.config.Name + " already exists")
 		}
 		registeredServices = append(registeredServices, ps.config.Name)
 	}
+	committed = true
 
 	// 第三阶段：启动所有服务
 	for _, ps := range parsedServices {

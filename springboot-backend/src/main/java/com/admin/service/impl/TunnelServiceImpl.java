@@ -16,6 +16,7 @@ import com.admin.mapper.UserTunnelMapper;
 import com.admin.service.ForwardService;
 import com.admin.service.NodeService;
 import com.admin.service.RelayUpgrade;
+import com.admin.service.RelayPaths;
 import com.admin.agent.AgentPeers;
 import com.admin.service.TunnelService;
 import com.admin.service.UserTunnelService;
@@ -100,6 +101,9 @@ public class TunnelServiceImpl extends ServiceImpl<TunnelMapper, Tunnel> impleme
     @Resource
     UserTunnelService userTunnelService;
 
+    @Resource
+    RelayPaths paths;
+
     // ========== 公共接口实现 ==========
 
     /**
@@ -110,7 +114,10 @@ public class TunnelServiceImpl extends ServiceImpl<TunnelMapper, Tunnel> impleme
      * @return 创建结果响应
      */
     @Override
+    @org.springframework.transaction.annotation.Transactional
     public R createTunnel(TunnelDto tunnelDto) {
+        if (tunnelDto.getHops() != null && (tunnelDto.getType() != 2 ||
+                !AgentPeers.PROTOCOL.equals(tunnelDto.getProtocol()))) return R.err("链路需要双向验证");
         // 1. 验证隧道名称唯一性
         R nameValidationResult = validateTunnelNameUniqueness(tunnelDto.getName());
         if (nameValidationResult.getCode() != 0) {
@@ -142,7 +149,12 @@ public class TunnelServiceImpl extends ServiceImpl<TunnelMapper, Tunnel> impleme
 
         // 6. 设置默认属性并保存
         setDefaultTunnelProperties(tunnel);
+        if (tunnelDto.getHops() != null) {
+            paths.validate(tunnelDto.getHops(), tunnel);
+            tunnel.setProtocol(RelayPaths.PATH);
+        }
         boolean result = this.save(tunnel);
+        if (result) paths.save(tunnel);
         
         return result ? R.ok(SUCCESS_CREATE_MSG) : R.err(ERROR_CREATE_MSG);
     }
@@ -155,6 +167,7 @@ public class TunnelServiceImpl extends ServiceImpl<TunnelMapper, Tunnel> impleme
     @Override
     public R getAllTunnels() {
         List<Tunnel> tunnelList = this.list();
+        tunnelList.stream().filter(RelayPaths::managed).forEach(t -> t.setHops(paths.load(t.getId())));
         return R.ok(tunnelList);
     }
 
@@ -181,7 +194,17 @@ public class TunnelServiceImpl extends ServiceImpl<TunnelMapper, Tunnel> impleme
         if (nameValidationResult.getCode() != 0) {
             return nameValidationResult;
         }
-        if (existingTunnel.getType() == TUNNEL_TYPE_TUNNEL_FORWARD) {
+        if (RelayPaths.managed(existingTunnel)) {
+            if (!RelayPaths.PATH.equals(tunnelUpdateDto.getProtocol())) return R.err("不能直接降级多跳链路");
+            if (tunnelUpdateDto.getHops() != null && !paths.load(existingTunnel.getId()).equals(tunnelUpdateDto.getHops()))
+                return R.err("请新建链路以变更路径");
+            if (!Objects.equals(existingTunnel.getTcpListenAddr(), tunnelUpdateDto.getTcpListenAddr()) ||
+                    !Objects.equals(existingTunnel.getUdpListenAddr(), tunnelUpdateDto.getUdpListenAddr()) ||
+                    !Objects.equals(existingTunnel.getInterfaceName(), tunnelUpdateDto.getInterfaceName()))
+                return R.err("请新建链路以变更监听配置");
+        } else if (tunnelUpdateDto.getHops() != null) {
+            return R.err("请通过新建隧道配置链路");
+        } else if (existingTunnel.getType() == TUNNEL_TYPE_TUNNEL_FORWARD) {
             String target = tunnelUpdateDto.getProtocol();
             if (!RelayUpgrade.supported(target)) {
                 return R.err("无效的隧道协议");

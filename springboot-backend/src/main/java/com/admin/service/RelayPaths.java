@@ -1,0 +1,167 @@
+package com.admin.service;
+
+import com.admin.agent.AgentPeers;
+import com.admin.common.dto.ForwardWithTunnelDto;
+import com.admin.common.exception.RequestRejectedException;
+import com.admin.entity.Forward;
+import com.admin.entity.Node;
+import com.admin.entity.Tunnel;
+import com.admin.mapper.NodeMapper;
+import lombok.RequiredArgsConstructor;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.*;
+
+@Service
+@RequiredArgsConstructor
+public class RelayPaths {
+    public static final String PATH = "flit-path";
+    private final JdbcTemplate jdbc;
+    private final NodeMapper nodes;
+
+    public record Hop(List<Long> nodes, String strategy, Long paddingConfigId) {}
+    public record Port(long nodeId, String ip, int port, int hop) {}
+
+    public static boolean managed(Tunnel t) {
+        return t != null && PATH.equals(t.getProtocol());
+    }
+
+    public static BitSet allowed(Node node) {
+        BitSet ports = new BitSet(65536);
+        String range = node.getPortRange();
+        if (range == null || range.isBlank()) {
+            ports.set(node.getPortSta(), node.getPortEnd() + 1);
+            return ports;
+        }
+        if (range.length() > 1024) throw new RequestRejectedException("端口列表过长");
+        for (String part : range.split(",", -1)) {
+            if (!part.matches("[1-9][0-9]{0,4}(-[1-9][0-9]{0,4})?"))
+                throw new RequestRejectedException("端口列表格式应为 1000-2000,8443");
+            String[] bounds = part.split("-");
+            int min = Integer.parseInt(bounds[0]);
+            int max = Integer.parseInt(bounds[bounds.length - 1]);
+            if (min > max || max > 65535 || !ports.get(min, max + 1).isEmpty())
+                throw new RequestRejectedException("端口范围重复或越界");
+            ports.set(min, max + 1);
+        }
+        return ports;
+    }
+
+    public static void normalize(Node node) {
+        BitSet ports = allowed(node);
+        node.setPortSta(ports.nextSetBit(1));
+        node.setPortEnd(ports.length() - 1);
+        if (node.getPortRange() == null || node.getPortRange().isBlank())
+            node.setPortRange(node.getPortSta() + "-" + node.getPortEnd());
+    }
+
+    public boolean references(long node) {
+        return jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM chain_tunnel WHERE node_id=?)", Boolean.class, node);
+    }
+
+    public void validate(List<Hop> hops, Tunnel tunnel) {
+        if (tunnel.getType() != 2 || hops == null || hops.size() < 2 || hops.size() > 10)
+            throw new RequestRejectedException("链路需要入口、出口和最多 8 组中转");
+        Set<Long> seen = new HashSet<>();
+        for (Hop hop : hops) {
+            if (hop == null || hop.nodes == null || hop.nodes.isEmpty() || hop.nodes.size() > 8 ||
+                    hop.strategy == null || !Set.of("fifo", "round", "rand").contains(hop.strategy))
+                throw new RequestRejectedException("每跳请选择 1 至 8 个节点和有效策略");
+            if (hop.paddingConfigId != null) throw new RequestRejectedException("不支持此传输策略");
+            for (Long id : hop.nodes) {
+                if (id == null || id < 1 || !seen.add(id) || seen.size() > 24)
+                    throw new RequestRejectedException("节点不能重复，整条路径最多 24 个节点");
+                if (!RelayUpgrade.ready(nodes.selectById(id)))
+                    throw new RequestRejectedException("链上节点必须已安全接入并在线");
+            }
+        }
+        if (!hops.getFirst().nodes.getFirst().equals(tunnel.getInNodeId()) ||
+                !hops.getLast().nodes.getFirst().equals(tunnel.getOutNodeId()))
+            throw new RequestRejectedException("主入口或主出口与链路不匹配");
+    }
+
+    public void save(Tunnel tunnel) {
+        List<Hop> hops = tunnel.getHops();
+        if (!managed(tunnel)) {
+            hops = new ArrayList<>();
+            hops.add(new Hop(List.of(tunnel.getInNodeId()), "fifo", null));
+            if (tunnel.getType() == 2) hops.add(new Hop(List.of(tunnel.getOutNodeId()), "fifo", null));
+        }
+        jdbc.update("DELETE FROM chain_tunnel WHERE tunnel_id=?", tunnel.getId());
+        for (int i = 0; i < hops.size(); i++) {
+            Hop hop = hops.get(i);
+            int role = i == 0 ? 1 : i == hops.size() - 1 ? 3 : 2;
+            String protocol = i == 0 ? "tcp" : managed(tunnel) ? AgentPeers.PROTOCOL : tunnel.getProtocol();
+            for (int p = 0; p < hop.nodes.size(); p++)
+                jdbc.update("INSERT INTO chain_tunnel(tunnel_id,inx,position_in_group,chain_type,node_id,strategy,protocol,padding_config_id) VALUES(?,?,?,?,?,?,?,?)",
+                        tunnel.getId(), i, p, role, hop.nodes.get(p), hop.strategy, protocol, hop.paddingConfigId);
+        }
+    }
+
+    public List<Hop> load(long id) {
+        var groups = new ArrayList<Hop>();
+        jdbc.query("SELECT * FROM chain_tunnel WHERE tunnel_id=? ORDER BY inx,position_in_group", rs -> {
+            int index = rs.getInt("inx");
+            if (index == groups.size())
+                groups.add(new Hop(new ArrayList<>(), rs.getString("strategy"), rs.getObject("padding_config_id", Long.class)));
+            groups.get(index).nodes.add(rs.getLong("node_id"));
+        }, id);
+        if (groups.size() < 2) throw new RequestRejectedException("链路配置不完整");
+        return groups;
+    }
+
+    public List<Long> entries(Tunnel t) {
+        return managed(t) ? load(t.getId()).getFirst().nodes : List.of(t.getInNodeId());
+    }
+
+    public List<Integer> used(long node, Long exclude) {
+        return jdbc.queryForList("SELECT port FROM forward_port WHERE node_id=? AND forward_id<>?", Integer.class,
+                node, exclude == null ? 0 : exclude);
+    }
+
+    public Map<Long,Integer> ports(long id) {
+        Map<Long,Integer> result = new LinkedHashMap<>();
+        jdbc.query("SELECT node_id,port FROM forward_port WHERE forward_id=?", rs -> {
+            result.put(rs.getLong(1), rs.getInt(2));
+        }, id);
+        return result;
+    }
+
+    @Transactional
+    public void rebind(Forward forward, Tunnel tunnel, Map<Long,Integer> extra) {
+        jdbc.update("DELETE FROM forward_port WHERE forward_id=?", forward.getId());
+        bind(forward, tunnel, extra);
+    }
+
+    @Transactional
+    public void bind(Forward forward, Tunnel tunnel, Map<Long,Integer> extra) {
+        bind(forward, tunnel.getInNodeId(), forward.getInPort());
+        if (tunnel.getType() == 2) bind(forward, tunnel.getOutNodeId(), forward.getOutPort());
+        extra.forEach((node, port) -> bind(forward, node, port));
+    }
+
+    private void bind(Forward forward, long node, int port) {
+        jdbc.update("INSERT INTO forward_port(forward_id,node_id,port) VALUES (?,?,?)", forward.getId(), node, port);
+    }
+
+    public void attach(List<ForwardWithTunnelDto> forwards, boolean admin) {
+        if (forwards.isEmpty()) return;
+        Map<Long,ForwardWithTunnelDto> visible = new HashMap<>();
+        forwards.forEach(f -> { f.setPorts(new ArrayList<>()); visible.put(f.getId(), f); });
+        var keys = new ArrayList<>(visible.keySet());
+        for (int start = 0; start < keys.size(); start += 500) {
+            var batch = keys.subList(start, Math.min(start + 500, keys.size()));
+            String ids = String.join(",", Collections.nCopies(batch.size(), "?"));
+            jdbc.query("""
+                    SELECT p.forward_id, p.node_id, n.ip, p.port, c.inx FROM forward_port p
+                    JOIN `forward` f ON f.id=p.forward_id JOIN tunnel t ON f.tunnel_id=t.id
+                    JOIN chain_tunnel c ON c.tunnel_id=t.id AND c.node_id=p.node_id
+                    JOIN node n ON n.id=p.node_id WHERE t.protocol='flit-path' AND p.forward_id IN (""" + ids +
+                    ") AND (c.inx=0 OR ?) ORDER BY c.inx,c.position_in_group", rs -> {
+                visible.get(rs.getLong(1)).getPorts().add(new Port(rs.getLong(2), rs.getString(3), rs.getInt(4), rs.getInt(5)));
+            }, java.util.stream.Stream.concat(batch.stream(), java.util.stream.Stream.of(admin)).toArray());
+        }
+    }
+}

@@ -29,6 +29,8 @@ public class TunnelUpdateDto {
     @NotBlank
     private String protocol;
 
+    private java.util.List<com.admin.service.RelayPaths.Hop> hops;
+
     // TCP监听地址
     @NotBlank
     private String tcpListenAddr;
@@ -38,4 +40,4 @@ public class TunnelUpdateDto {
     private String udpListenAddr;
 
     private String interfaceName;
-} 
+}

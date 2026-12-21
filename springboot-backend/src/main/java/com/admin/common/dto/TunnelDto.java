@@ -36,10 +36,12 @@ public class TunnelDto {
     
     // 协议类型，默认为tls
     private String protocol;
+
+    private java.util.List<com.admin.service.RelayPaths.Hop> hops;
     
     // TCP监听地址，默认为0.0.0.0
     private String tcpListenAddr = "0.0.0.0";
     
     // UDP监听地址，默认为0.0.0.0
     private String udpListenAddr = "0.0.0.0";
-} 
+}

@@ -28,6 +28,7 @@ public class QuotaEnforcer {
     private final TunnelMapper tunnels;
     private final UserMapper users;
     private final UserTunnelMapper grants;
+    private final RelayDeploy deploy;
 
     private boolean expired(Long end) {
         return end != null && end <= System.currentTimeMillis();
@@ -88,9 +89,10 @@ public class QuotaEnforcer {
                 return;
             }
             String name = forwardId + "_" + forward.getUserId() + "_" + grant.getId();
-            boolean entry = GostUtil.pauseEntryConfirmed(tunnel.getInNodeId(), name);
+            boolean entry = RelayPaths.managed(tunnel) ? deploy.pauseAll(tunnel, name)
+                    : GostUtil.pauseEntryConfirmed(tunnel.getInNodeId(), name);
             boolean exit = true;
-            if (Objects.equals(tunnel.getType(), 2)) {
+            if (Objects.equals(tunnel.getType(), 2) && !RelayPaths.managed(tunnel)) {
                 GostDto reply = GostUtil.PauseRemoteService(tunnel.getOutNodeId(), name);
                 exit = GostUtil.pauseConfirmed(reply, name + "_tls");
             }

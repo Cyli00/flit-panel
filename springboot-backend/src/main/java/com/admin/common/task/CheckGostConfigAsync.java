@@ -50,6 +50,7 @@ public class CheckGostConfigAsync {
             cleanOrphanedServices(gostConfig, node);
             cleanOrphanedChains(gostConfig, node);
             cleanOrphanedLimiters(gostConfig, node);
+            syncLimiters(gostConfig, node);
         }
     }
 
@@ -154,14 +155,11 @@ public class CheckGostConfigAsync {
      * 同步限流器
      */
     private void syncLimiters(GostConfigDto gostConfig, Node node) {
-        List<Tunnel> tunnelList = tunnelService.list(new QueryWrapper<Tunnel>().eq("in_node_id", node.getId()));
+        List<Tunnel> tunnelList = tunnelService.list(new QueryWrapper<Tunnel>().eq("in_node_id", node.getId())
+                .or().inSql("id", "SELECT tunnel_id FROM chain_tunnel WHERE inx=0 AND node_id=" + node.getId()));
         if (tunnelList == null || tunnelList.isEmpty()) return;
         safeExecute(() -> {
-            StringBuilder tunnelIds = new StringBuilder();
-            for (Tunnel tunnel : tunnelList) {
-                tunnelIds.append(tunnel.getId()).append(",");
-            }
-            String ids = tunnelIds.deleteCharAt(tunnelIds.length() - 1).toString();
+            var ids = tunnelList.stream().map(Tunnel::getId).toList();
             List<SpeedLimit> speedLimits = speedLimitService.list(new QueryWrapper<SpeedLimit>().in("tunnel_id", ids));
             if (speedLimits != null && !speedLimits.isEmpty()) {
                 List<ConfigItem> limiters = gostConfig.getLimiters();

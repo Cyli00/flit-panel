@@ -30,6 +30,8 @@ public class ForwardWithTunnelDto {
      */
     private Integer inPort;
 
+    private java.util.List<com.admin.service.RelayPaths.Port> ports;
+
     /**
      * 远程地址
      */

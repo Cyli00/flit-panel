@@ -21,7 +21,11 @@ import {
   diagnoseTunnel
 } from "@/api";
 
+type Hop = { nodes: number[]; strategy: string; paddingConfigId?: number };
+const emptyHop = (): Hop => ({ nodes: [], strategy: "fifo" });
+
 interface Tunnel {
+  hops?: Hop[];
   id: number;
   name: string;
   type: number; // 1: 端口转发, 2: 隧道转发
@@ -47,6 +51,7 @@ interface Node {
 }
 
 interface TunnelForm {
+  hops?: Hop[];
   id?: number;
   name: string;
   type: number;
@@ -242,6 +247,7 @@ export default function TunnelPage() {
       name: tunnel.name,
       type: tunnel.type,
       inNodeId: tunnel.inNodeId,
+      hops: tunnel.hops,
       outNodeId: tunnel.outNodeId || null,
       protocol: tunnel.protocol || 'tls',
       tcpListenAddr: tunnel.tcpListenAddr || '[::]',
@@ -289,6 +295,7 @@ export default function TunnelPage() {
       ...prev,
       type,
       outNodeId: type === 1 ? null : prev.outNodeId,
+      hops: undefined,
       protocol: type === 1 ? 'tls' : 'flit-tls'
     }));
   };
@@ -300,6 +307,18 @@ export default function TunnelPage() {
     setSubmitLoading(true);
     try {
       const data = { ...form };
+      if (data.hops && !isEdit) {
+        const last = data.hops.length - 1;
+        data.hops = data.hops.map((hop, i) => {
+          const primary = i === 0 ? data.inNodeId : i === last ? data.outNodeId : null;
+          return primary ? { ...hop, nodes: [primary, ...hop.nodes] } : hop;
+        });
+        const ids = data.hops.flatMap(h => h.nodes);
+        if (data.hops.some(h => !h.nodes.length || h.nodes.length > 8) || new Set(ids).size !== ids.length || ids.length > 24) {
+          toast.error("每组请选择 1–8 个节点，全链最多 24 个，不能重复");
+          return;
+        }
+      }
       
       const response = isEdit 
         ? await updateTunnel(data)
@@ -545,7 +564,9 @@ export default function TunnelPage() {
 
                       {tunnel.type === 2 && (
                         <div className="flex items-center justify-between text-xs gap-2">
-                          {tunnel.protocol === "flit-tls" ? (
+                          {tunnel.hops ? (
+                            <span className="break-all text-success-700">{tunnel.hops.map(h => h.nodes.map(getNodeName).join(" / ")).join(" → ")}</span>
+                          ) : tunnel.protocol === "flit-tls" ? (
                             <span className="text-success-700">节点间双向验证已启用</span>
                           ) : (
                             <>
@@ -828,10 +849,10 @@ export default function TunnelPage() {
                         <Select
                           label="协议类型"
                           placeholder="请选择协议类型"
-                          selectedKeys={[form.protocol]}
-                          isDisabled={isEdit && form.protocol === "flit-tls"}
+                          selectedKeys={[form.hops ? "flit-tls" : form.protocol]}
+                          isDisabled={!!form.hops || (isEdit && form.protocol === "flit-tls")}
                           disabledKeys={isEdit ? ["flit-tls"] : []}
-                          description={form.protocol === "flit-tls"
+                          description={form.hops || form.protocol === "flit-tls"
                             ? "两端需安全接入。面板离线超过 30 秒时可能无法新建连接。"
                             : "兼容模式不核验两端节点身份，TCP 和 MTCP 为明文。"}
                           onSelectionChange={(keys) => {
@@ -893,6 +914,40 @@ export default function TunnelPage() {
                             </SelectItem>
                           ))}
                         </Select>
+                        {!isEdit && form.protocol === "flit-tls" && (
+                          <Button variant="flat" onPress={() => setForm(prev => ({ ...prev,
+                            hops: prev.hops ? undefined : [emptyHop(), emptyHop()] }))}>
+                            {form.hops ? "改用单入口、单出口" : "编排多入口、中转或多出口"}
+                          </Button>
+                        )}
+                        {form.hops?.map((hop, index, groups) => {
+                          const last = index === groups.length - 1;
+                          const middle = index > 0 && !last;
+                          const title = index === 0 ? "入口" : last ? "出口" : `中转 ${index}`;
+                          const change = (patch: Partial<Hop>) => setForm(prev => ({ ...prev,
+                            hops: prev.hops?.map((h, i) => i === index ? { ...h, ...patch } : h) }));
+                          return <div className="space-y-2 rounded-xl border border-default-200 p-3" key={index}>
+                            {isEdit ? <p className="text-sm">{title} · {hop.nodes.map(getNodeName).join(" / ")} · {hop.strategy}</p> : <>
+                              <Select selectionMode="multiple" label={middle ? title : "附加" + title} placeholder="选择安全在线节点"
+                                selectedKeys={hop.nodes.map(String)}
+                                disabledKeys={nodes.filter(n => !ready(n.id) || [form.inNodeId, form.outNodeId].includes(n.id)
+                                  || groups.some((g,i) => i !== index && g.nodes.includes(n.id))).map(n => String(n.id))}
+                                onSelectionChange={keys => { if (keys !== "all") change({ nodes: Array.from(keys, Number) }); }}>
+                                {nodes.map(n => <SelectItem key={String(n.id)}>{n.name}</SelectItem>)}
+                              </Select>
+                              {index > 0 && <Select label="上游选路策略" selectedKeys={[hop.strategy]}
+                                onChange={e => change({ strategy: e.target.value })} disallowEmptySelection>
+                                <SelectItem key="fifo">顺序主备</SelectItem>
+                                <SelectItem key="round">轮询</SelectItem>
+                                <SelectItem key="rand">随机</SelectItem>
+                              </Select>}
+                              {middle && <Button size="sm" variant="light" color="danger" onPress={() =>
+                                setForm(prev => ({ ...prev, hops: groups.filter((_,i) => i !== index) }))}>移除此跳</Button>}
+                              {!last && groups.length < 10 && <Button size="sm" variant="flat" onPress={() =>
+                                setForm(prev => ({ ...prev, hops: [...groups.slice(0,index+1), emptyHop(), ...groups.slice(index+1)] }))}>在此后添加中转</Button>}
+                            </>}
+                          </div>;
+                        })}
                       </>
                     )}
 
@@ -1124,4 +1179,4 @@ export default function TunnelPage() {
       </div>
     
   );
-} 
+}
