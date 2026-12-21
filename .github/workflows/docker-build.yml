@@ -51,7 +51,9 @@ jobs:
           bash -n panel_install.sh
           bash -n mysql_upgrade.sh
           bash -n springboot-backend/healthcheck.sh
-          for file in docker-compose-v{4,6}.yml; do docker compose -f "$file" config --quiet; done
+          docker compose -f docker-compose-v4.yml config --quiet
+          bash .github/compose-ipv6.sh > "$RUNNER_TEMP/docker-compose-v6.yml"
+          docker compose --project-directory "$PWD" -f "$RUNNER_TEMP/docker-compose-v6.yml" config --quiet
       - name: Rehearse offline database restore
         run: |
           mkdir -p "$RUNNER_TEMP/restore"
@@ -170,7 +172,8 @@ jobs:
           for arch in amd64 arm64; do
             (cd go-gost && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -mod=readonly -trimpath -ldflags="-s -w" -o "../dist/gost-$arch" .)
           done
-          cp install.sh panel_install.sh mysql_upgrade.sh docker-compose-v{4,6}.yml gost.sql doc/migrations/*.sql dist/
+          cp install.sh panel_install.sh mysql_upgrade.sh docker-compose-v4.yml gost.sql doc/migrations/*.sql dist/
+          bash .github/compose-ipv6.sh > dist/docker-compose-v6.yml
           sed -i "s|releases/latest/download|releases/download/$VERSION|g" dist/*.sh
           for arch in amd64 arm64; do
             sha=$(sha256sum "dist/gost-$arch" | cut -d " " -f 1)
