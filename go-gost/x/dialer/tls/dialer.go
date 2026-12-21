@@ -15,17 +15,16 @@ import (
 
 func init() {
 	registry.DialerRegistry().Register("tls", NewDialer)
-	registry.DialerRegistry().Register(ptls.PoolProtocol, func(opts ...dialer.Option) dialer.Dialer {
-		d := NewDialer(opts...).(*tlsDialer)
-		d.scheme = new(ptls.Store)
-		d.pool = new(ptls.Pool)
-		return d
-	})
-	registry.DialerRegistry().Register(ptls.Protocol, func(opts ...dialer.Option) dialer.Dialer {
-		d := NewDialer(opts...).(*tlsDialer)
-		d.scheme = new(ptls.Store)
-		return d
-	})
+	for _, protocol := range []string{ptls.Protocol, ptls.PoolProtocol} {
+		registry.DialerRegistry().Register(protocol, func(opts ...dialer.Option) dialer.Dialer {
+			d := NewDialer(opts...).(*tlsDialer)
+			d.scheme = new(ptls.Store)
+			if protocol == ptls.PoolProtocol {
+				d.pool = new(ptls.Pool)
+			}
+			return d
+		})
+	}
 }
 
 type tlsDialer struct {
@@ -100,15 +99,8 @@ func (d *tlsDialer) Handshake(ctx context.Context, conn net.Conn, options ...dia
 		return nil, err
 	}
 
-	if d.pool != nil {
-		stream, err := d.pool.Start(ctx, tlsConn, d.scheme)
-		if err != nil {
-			conn.Close()
-		}
-		return stream, err
-	}
 	if d.scheme != nil {
-		padded, err := ptls.Handshake(tlsConn, d.scheme, false)
+		padded, err := ptls.Client(ctx, tlsConn, d.scheme, d.pool)
 		if err != nil {
 			conn.Close()
 		}

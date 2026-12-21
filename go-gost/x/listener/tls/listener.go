@@ -23,17 +23,14 @@ import (
 
 func init() {
 	registry.ListenerRegistry().Register("tls", NewListener)
-	registry.ListenerRegistry().Register(ptls.PoolProtocol, func(opts ...listener.Option) listener.Listener {
-		l := NewListener(opts...).(*tlsListener)
-		l.scheme = new(ptls.Store)
-		l.pool = true
-		return l
-	})
-	registry.ListenerRegistry().Register(ptls.Protocol, func(opts ...listener.Option) listener.Listener {
-		l := NewListener(opts...).(*tlsListener)
-		l.scheme = new(ptls.Store)
-		return l
-	})
+	for _, protocol := range []string{ptls.Protocol, ptls.PoolProtocol} {
+		registry.ListenerRegistry().Register(protocol, func(opts ...listener.Option) listener.Listener {
+			l := NewListener(opts...).(*tlsListener)
+			l.scheme = new(ptls.Store)
+			l.pool = protocol == ptls.PoolProtocol
+			return l
+		})
+	}
 }
 
 type tlsListener struct {
@@ -91,12 +88,7 @@ func (l *tlsListener) Init(md md.Metadata) (err error) {
 	ln = climiter.WrapListener(l.options.ConnLimiter, ln)
 
 	if l.scheme != nil {
-		ptls.Register(l.options.Service, l.scheme)
-		if l.pool {
-			l.ln = ptls.ListenPool(ln, l.options.TLSConfig, l.scheme)
-		} else {
-			l.ln = tls.NewListener(ln, l.options.TLSConfig)
-		}
+		l.ln = ptls.Listen(ln, l.options.TLSConfig, l.options.Service, l.scheme, l.pool)
 	} else {
 		l.ln = newSilentTLSListener(ln, l.options.TLSConfig, l.logger)
 	}
@@ -110,9 +102,6 @@ func (l *tlsListener) Accept() (conn net.Conn, err error) {
 		return
 	}
 
-	if l.scheme != nil && !l.pool {
-		conn = ptls.Accept(conn.(*tls.Conn), l.scheme)
-	}
 	conn = limiter_wrapper.WrapConn(
 		conn,
 		l.options.TrafficLimiter,
@@ -131,9 +120,6 @@ func (l *tlsListener) Addr() net.Addr {
 }
 
 func (l *tlsListener) Close() error {
-	if l.scheme != nil {
-		ptls.Unregister(l.options.Service, l.scheme)
-	}
 	return l.ln.Close()
 }
 

@@ -27,6 +27,14 @@ type session struct {
 	timer   *time.Timer
 }
 
+func newSession(raw *tls.Conn, padded *conn, open func(io.ReadWriteCloser, *smux.Config) (*smux.Session, error)) (*session, error) {
+	mux, err := open(padded, smux.DefaultConfig())
+	if err != nil {
+		return nil, err
+	}
+	return &session{mux: mux, raw: raw, scheme: padded.scheme, expires: time.Now().Add(sessionLifetime), addr: raw.RemoteAddr().String()}, nil
+}
+
 func (s *session) valid(store *Store) bool {
 	return !s.mux.IsClosed() && time.Now().Before(s.expires) && store.Load().Digest == s.scheme.Digest
 }
@@ -99,26 +107,28 @@ func (p *Pool) checkout(s *session, stream net.Conn) *Stream {
 	}}
 }
 
-func (p *Pool) Start(ctx context.Context, raw *tls.Conn, store *Store) (net.Conn, error) {
-	padded, err := Handshake(raw, store, false)
+func Client(ctx context.Context, raw *tls.Conn, store *Store, pool *Pool) (net.Conn, error) {
+	padded, err := handshake(raw, store, false)
 	if err != nil {
 		return nil, err
 	}
-	mux, err := smux.Client(padded, smux.DefaultConfig())
+	if pool == nil {
+		return padded, nil
+	}
+	s, err := newSession(raw, padded, smux.Client)
 	if err != nil {
 		return nil, err
 	}
-	stop := context.AfterFunc(ctx, func() { mux.Close() })
-	stream, err := mux.OpenStream()
+	stop := context.AfterFunc(ctx, func() { s.mux.Close() })
+	stream, err := s.mux.OpenStream()
 	if !stop() || err != nil {
-		mux.Close()
+		s.mux.Close()
 		if err != nil {
 			return nil, err
 		}
 		return nil, ctx.Err()
 	}
-	s := &session{mux: mux, raw: raw, scheme: padded.scheme, expires: time.Now().Add(sessionLifetime), addr: raw.RemoteAddr().String()}
-	return p.checkout(s, stream), nil
+	return pool.checkout(s, stream), nil
 }
 
 func (p *Pool) Reuse(ctx context.Context, addr string, store *Store, cfg *tls.Config) (net.Conn, error) {

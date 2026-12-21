@@ -28,13 +28,22 @@ func (d *countingDialer) Dial(ctx context.Context, network, addr string) (net.Co
 }
 
 func TestPoolTransfers(t *testing.T) {
+	testTransfers(t, ptls.PoolProtocol)
+}
+
+func TestPlainPTLSTransfers(t *testing.T) {
+	testTransfers(t, ptls.Protocol)
+}
+
+func testTransfers(t *testing.T, protocol string) {
+	t.Helper()
 	const service = "1_2_0_tls"
 	var denied atomic.Bool
 	entry, exit, _ := relayPeers(t, &denied)
-	server := relayConfig(t, exit, service, true, ptls.PoolProtocol)
-	client := relayConfig(t, entry, "node-1_2_0", false, ptls.PoolProtocol)
+	server := relayConfig(t, exit, service, true, protocol)
+	client := relayConfig(t, entry, "node-1_2_0", false, protocol)
 	md := metadata.NewMetadata(map[string]any{"scheme": "stop=3\n0=110-150\n1=200-250\n2=90-120"})
-	ln := registry.ListenerRegistry().Get(ptls.PoolProtocol)(listener.AddrOption("127.0.0.1:0"), listener.ServiceOption(service), listener.TLSConfigOption(server))
+	ln := registry.ListenerRegistry().Get(protocol)(listener.AddrOption("127.0.0.1:0"), listener.ServiceOption(service), listener.TLSConfigOption(server))
 	if err := ln.Init(md); err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +61,7 @@ func TestPoolTransfers(t *testing.T) {
 			}()
 		}
 	}()
-	d := registry.DialerRegistry().Get(ptls.PoolProtocol)(dialer.TLSConfigOption(client))
+	d := registry.DialerRegistry().Get(protocol)(dialer.TLSConfigOption(client))
 	if err := d.Init(md); err != nil {
 		t.Fatal(err)
 	}
@@ -88,6 +97,20 @@ func TestPoolTransfers(t *testing.T) {
 		if _, err := io.ReadFull(c, got); err != nil || string(data) != string(got) {
 			t.Fatalf("flow %d: %v, payload equal: %t", i, err, string(data) == string(got))
 		}
+	}
+	if protocol == ptls.Protocol {
+		first := connect()
+		defer first.Close()
+		second := connect()
+		defer second.Close()
+		transfer(first, 1)
+		transfer(second, 2)
+		if err := ln.Close(); err != nil {
+			t.Fatal(err)
+		}
+		transfer(first, 3)
+		transfer(second, 4)
+		return
 	}
 	for i := range 100 {
 		c := connect()
