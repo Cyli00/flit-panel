@@ -8,7 +8,7 @@ import { Modal, ModalContent, ModalHeader, ModalBody, ModalFooter } from "@herou
 import { Chip } from "@heroui/chip";
 import { Spinner } from "@heroui/spinner";
 import { Divider } from "@heroui/divider";
-import { Alert } from "@heroui/alert";
+import { DiagnosisModal } from "@/components/DiagnosisModal";
 import { Switch } from "@heroui/switch";
 import { PlusIcon } from "@/components/icons";
 import toast from 'react-hot-toast';
@@ -21,7 +21,6 @@ import {
   updateTunnel, 
   deleteTunnel,
   getNodeList,
-  diagnoseTunnel
 } from "@/api";
 
 type Hop = { nodes: number[]; strategy: string; paddingConfigId?: number; reuse?: boolean };
@@ -73,23 +72,6 @@ interface TunnelForm {
   status: number;
 }
 
-interface DiagnosisResult {
-  tunnelName: string;
-  tunnelType: string;
-  timestamp: number;
-  results: Array<{
-    success: boolean;
-    description: string;
-    nodeName: string;
-    nodeId: string;
-    targetIp: string;
-    targetPort?: number;
-    message?: string;
-    averageTime?: number;
-    packetLoss?: number;
-  }>;
-}
-
 export default function TunnelPage() {
   const [loading, setLoading] = useState(true);
   const [tunnels, setTunnels] = useState<Tunnel[]>([]);
@@ -99,16 +81,13 @@ export default function TunnelPage() {
   // 模态框状态
   const [modalOpen, setModalOpen] = useState(false);
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
-  const [diagnosisModalOpen, setDiagnosisModalOpen] = useState(false);
   const [upgrade, setUpgrade] = useState<Tunnel | null>(null);
   const [switching, setSwitching] = useState(false);
   const [isEdit, setIsEdit] = useState(false);
   const [submitLoading, setSubmitLoading] = useState(false);
   const [deleteLoading, setDeleteLoading] = useState(false);
-  const [diagnosisLoading, setDiagnosisLoading] = useState(false);
   const [tunnelToDelete, setTunnelToDelete] = useState<Tunnel | null>(null);
   const [currentDiagnosisTunnel, setCurrentDiagnosisTunnel] = useState<Tunnel | null>(null);
-  const [diagnosisResult, setDiagnosisResult] = useState<DiagnosisResult | null>(null);
   
   // 表单状态
   const [form, setForm] = useState<TunnelForm>({
@@ -392,56 +371,6 @@ export default function TunnelPage() {
     }
   };
 
-  // 诊断隧道
-  const handleDiagnose = async (tunnel: Tunnel) => {
-    setCurrentDiagnosisTunnel(tunnel);
-    setDiagnosisModalOpen(true);
-    setDiagnosisLoading(true);
-    setDiagnosisResult(null);
-
-    try {
-      const response = await diagnoseTunnel(tunnel.id);
-      if (response.code === 0) {
-        setDiagnosisResult(response.data);
-      } else {
-        toast.error(response.msg || '诊断失败');
-        setDiagnosisResult({
-          tunnelName: tunnel.name,
-          tunnelType: tunnel.type === 1 ? '端口转发' : '隧道转发',
-          timestamp: Date.now(),
-          results: [{
-            success: false,
-            description: '诊断失败',
-            nodeName: '-',
-            nodeId: '-',
-            targetIp: '-',
-            targetPort: 443,
-            message: response.msg || '诊断过程中发生错误'
-          }]
-        });
-      }
-    } catch (error) {
-      console.error('诊断失败:', error);
-      toast.error('网络错误，请重试');
-      setDiagnosisResult({
-        tunnelName: tunnel.name,
-        tunnelType: tunnel.type === 1 ? '端口转发' : '隧道转发',
-        timestamp: Date.now(),
-        results: [{
-          success: false,
-          description: '网络错误',
-          nodeName: '-',
-          nodeId: '-',
-          targetIp: '-',
-          targetPort: 443,
-          message: '无法连接到服务器'
-        }]
-      });
-    } finally {
-      setDiagnosisLoading(false);
-    }
-  };
-
   // 获取显示的IP（处理多IP）
   const getDisplayIp = (ipString?: string): string => {
     if (!ipString) return '-';
@@ -497,18 +426,6 @@ export default function TunnelPage() {
     }
   };
 
-
-  // 获取连接质量
-  const getQualityDisplay = (averageTime?: number, packetLoss?: number) => {
-    if (averageTime === undefined || packetLoss === undefined) return null;
-    
-    if (averageTime < 30 && packetLoss === 0) return { text: '🚀 优秀', color: 'success' };
-    if (averageTime < 50 && packetLoss === 0) return { text: '✨ 很好', color: 'success' };
-    if (averageTime < 100 && packetLoss < 1) return { text: '👍 良好', color: 'primary' };
-    if (averageTime < 150 && packetLoss < 2) return { text: '😐 一般', color: 'warning' };
-    if (averageTime < 200 && packetLoss < 5) return { text: '😟 较差', color: 'warning' };
-    return { text: '😵 很差', color: 'danger' };
-  };
 
   if (loading) {
     return (
@@ -678,7 +595,7 @@ export default function TunnelPage() {
                         size="sm"
                         variant="flat"
                         color="warning"
-                        onPress={() => handleDiagnose(tunnel)}
+                        onPress={() => setCurrentDiagnosisTunnel(tunnel)}
                         className="flex-1 min-h-8"
                         startContent={
                           <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 20 20">
@@ -1120,143 +1037,9 @@ export default function TunnelPage() {
           </ModalContent>
         </Modal>
 
-        {/* 诊断结果模态框 */}
-        <Modal 
-          isOpen={diagnosisModalOpen}
-          onOpenChange={setDiagnosisModalOpen}
-          size="2xl"
-        scrollBehavior="outside"
-        backdrop="blur"
-        placement="center"
-        >
-          <ModalContent>
-            {(onClose) => (
-              <>
-                <ModalHeader className="flex flex-col gap-1">
-                  <h2 className="text-xl font-bold">隧道诊断结果</h2>
-                  {currentDiagnosisTunnel && (
-                    <div className="flex items-center gap-2">
-                      <span className="text-small text-default-500">{currentDiagnosisTunnel.name}</span>
-                      <Chip 
-                        color={currentDiagnosisTunnel.type === 1 ? 'primary' : 'secondary'} 
-                        variant="flat" 
-                        size="sm"
-                      >
-                        {currentDiagnosisTunnel.type === 1 ? '端口转发' : '隧道转发'}
-                      </Chip>
-                    </div>
-                  )}
-                </ModalHeader>
-                <ModalBody>
-                  {diagnosisLoading ? (
-                    <div className="flex items-center justify-center py-16">
-                      <div className="flex items-center gap-3">
-                        <Spinner size="sm" />
-                        <span className="text-default-600">正在诊断...</span>
-                      </div>
-                    </div>
-                  ) : diagnosisResult ? (
-                    <div className="space-y-4">
-                      {diagnosisResult.results.map((result, index) => {
-                        const quality = getQualityDisplay(result.averageTime, result.packetLoss);
-                        
-                        return (
-                          <Card key={index} className={`shadow-sm border ${result.success ? 'border-success' : 'border-danger'}`}>
-                            <CardHeader className="pb-2">
-                              <div className="flex items-center justify-between w-full">
-                                <div className="flex items-center gap-3">
-                                  <div className={`w-8 h-8 rounded-full flex items-center justify-center ${
-                                    result.success ? 'bg-success text-white' : 'bg-danger text-white'
-                                  }`}>
-                                    {result.success ? '✓' : '✗'}
-                                  </div>
-                                  <div>
-                                    <h4 className="font-semibold">{result.description}</h4>
-                                    <p className="text-small text-default-500">{result.nodeName}</p>
-                                  </div>
-                                </div>
-                                <Chip 
-                                  color={result.success ? 'success' : 'danger'} 
-                                  variant="flat"
-                                >
-                                  {result.success ? '成功' : '失败'}
-                                </Chip>
-                              </div>
-                            </CardHeader>
-                            <CardBody className="pt-0">
-                              {result.success ? (
-                                <div className="space-y-3">
-                                  <div className="grid grid-cols-3 gap-4">
-                                    <div className="text-center">
-                                      <div className="text-2xl font-bold text-primary">{result.averageTime?.toFixed(0)}</div>
-                                      <div className="text-small text-default-500">平均延迟(ms)</div>
-                                    </div>
-                                    <div className="text-center">
-                                      <div className="text-2xl font-bold text-warning">{result.packetLoss?.toFixed(1)}</div>
-                                      <div className="text-small text-default-500">丢包率(%)</div>
-                                    </div>
-                                    <div className="text-center">
-                                      {quality && (
-                                        <>
-                                          <Chip color={quality.color as any} variant="flat" size="lg">
-                                            {quality.text}
-                                          </Chip>
-                                          <div className="text-small text-default-500 mt-1">连接质量</div>
-                                        </>
-                                      )}
-                                    </div>
-                                  </div>
-                                  <div className="text-small text-default-500">
-                                    目标地址: <code className="font-mono">{result.targetIp}{result.targetPort ? ':' + result.targetPort : ''}</code>
-                                  </div>
-                                </div>
-                              ) : (
-                                <div className="space-y-2">
-                                  <div className="text-small text-default-500">
-                                    目标地址: <code className="font-mono">{result.targetIp}{result.targetPort ? ':' + result.targetPort : ''}</code>
-                                  </div>
-                                  <Alert
-                                    color="danger"
-                                    variant="flat"
-                                    title="错误详情"
-                                    description={result.message}
-                                  />
-                                </div>
-                              )}
-                            </CardBody>
-                          </Card>
-                        );
-                      })}
-                    </div>
-                  ) : (
-                    <div className="text-center py-16">
-                      <div className="w-16 h-16 bg-default-100 rounded-full flex items-center justify-center mx-auto mb-4">
-                        <svg className="w-8 h-8 text-default-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9.75 9.75l4.5 4.5m0-4.5l-4.5 4.5M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                        </svg>
-                      </div>
-                      <h3 className="text-lg font-semibold text-foreground">暂无诊断数据</h3>
-                    </div>
-                  )}
-                </ModalBody>
-                <ModalFooter>
-                  <Button variant="light" onPress={onClose}>
-                    关闭
-                  </Button>
-                  {currentDiagnosisTunnel && (
-                    <Button 
-                      color="primary" 
-                      onPress={() => handleDiagnose(currentDiagnosisTunnel)}
-                      isLoading={diagnosisLoading}
-                    >
-                      重新诊断
-                    </Button>
-                  )}
-                </ModalFooter>
-              </>
-            )}
-          </ModalContent>
-        </Modal>
+        {currentDiagnosisTunnel && (
+          <DiagnosisModal kind="tunnel" target={currentDiagnosisTunnel} onClose={() => setCurrentDiagnosisTunnel(null)} />
+        )}
       </div>
     
   );
