@@ -1,7 +1,7 @@
 import { Button } from "@heroui/button";
 import { Input } from "@heroui/input";
 import { Card, CardBody, CardHeader } from "@heroui/card";
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import toast from 'react-hot-toast';
 import { panelBase, saveLogin } from '@/api/network';
@@ -9,7 +9,7 @@ import { isWebViewFunc } from '@/utils/panel';
 import { siteConfig } from '@/config/site';
 import { title } from "@/components/primitives";
 import DefaultLayout from "@/layouts/default";
-import { login, LoginData, checkCaptcha } from "@/api";
+import { login, LoginData, checkCaptcha, generateCaptcha } from "@/api";
 import "@/utils/tac.css";
 import "@/utils/tac.min.js";
 import bgImage from "@/images/bg.jpg";
@@ -49,18 +49,13 @@ export default function IndexPage() {
   const [errors, setErrors] = useState<Partial<LoginForm>>({});
   const [showCaptcha, setShowCaptcha] = useState(false);
   const navigate = useNavigate();
-  const tacInstanceRef = useRef<InstanceType<typeof window.TAC> | null>(null);
-  const captchaContainerRef = useRef<HTMLDivElement>(null);
+  const [challengeId, setChallengeId] = useState(0);
   const [isWebView, setIsWebView] = useState(false);
-  // 清理验证码实例
-  useEffect(() => {
-    return () => {
-      if (tacInstanceRef.current) {
-        tacInstanceRef.current.destroyWindow();
-        tacInstanceRef.current = null;
-      }
-    };
-  }, []);
+  const closeCaptcha = () => {
+    setShowCaptcha(false);
+    setLoading(false);
+  };
+
   // 检测是否在WebView中运行
   useEffect(() => {
     setIsWebView(isWebViewFunc());
@@ -93,48 +88,33 @@ export default function IndexPage() {
     }
   };
 
-  // 初始化验证码
-  const initCaptcha = async () => {
-    if (!window.TAC || !captchaContainerRef.current) {
-      return;
-    }
-
-    try {
-      // 清理之前的验证码实例
-      if (tacInstanceRef.current) {
-        tacInstanceRef.current.destroyWindow();
-        tacInstanceRef.current = null;
-      }
-
+  useEffect(() => {
+    if (!showCaptcha) return;
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 15000);
+    let active = true;
+    let instance: InstanceType<typeof window.TAC> | undefined;
+    const refresh = () => { if (active) setChallengeId(id => id + 1); };
+    const start = async () => {
       const baseURL = panelBase();
-      if (!baseURL) {
-        setLoading(false);
-        setShowCaptcha(false);
-        toast.error('请先设置安全的面板地址');
-        return;
-      }
-
+      if (!baseURL || !window.TAC) throw new Error("无法初始化验证码");
+      const challenge = await generateCaptcha(baseURL, controller.signal);
+      window.clearTimeout(timeout);
+      if (!active) return;
+      if (baseURL !== panelBase()) throw new Error("面板已切换");
       const config: CaptchaConfig = {
         requestCaptchaDataUrl: `${baseURL}captcha/generate`,
         validCaptchaUrl: `${baseURL}captcha/verify`, 
         bindEl: "#captcha-container",
-        validSuccess: (res: any, _: any, tac: any) => {
-          if (baseURL !== panelBase()) { tac.destroyWindow(); setShowCaptcha(false); setLoading(false); return; }
+        validSuccess: (res: any) => {
+          if (!active) return;
+          if (baseURL !== panelBase() || !res.data?.validToken) { closeCaptcha(); return; }
           setShowCaptcha(false);
-          tac.destroyWindow();
           void performLogin(res.data.validToken);
         },
-        validFail: (_: any, _captcha: any, tac: any) => {
-          tac.reloadCaptcha();
-        },
-        btnCloseFun: (_event: any, tac: any) => {
-          setShowCaptcha(false);
-          tac.destroyWindow();
-          setLoading(false);
-        },
-        btnRefreshFun: (_event: any, tac: any) => {
-          tac.reloadCaptcha();
-        }
+        validFail: refresh,
+        btnCloseFun: closeCaptcha,
+        btnRefreshFun: refresh
       };
 
       // 检测暗黑模式
@@ -153,6 +133,7 @@ export default function IndexPage() {
       };
 
       const tac = new window.TAC(config, style);
+      tac.config.requestCaptchaData = async () => challenge;
       tac.config.addRequestChain({
         preRequest(stage, request) {
           const track = request.data.data;
@@ -163,16 +144,21 @@ export default function IndexPage() {
           return true;
         },
       });
-      tacInstanceRef.current = tac;
+      instance = tac;
       tac.init();
-
-    } catch (error) {
-      console.error('初始化验证码失败:', error);
-      toast.error('验证码初始化失败，请刷新页面重试');
-      setShowCaptcha(false);
-      setLoading(false);
-    }
-  };
+    };
+    void start().catch(() => {
+      if (!active) return;
+      toast.error(controller.signal.aborted ? "验证码加载超时，请重试" : "验证码加载失败，请重试");
+      closeCaptcha();
+    });
+    return () => {
+      active = false;
+      window.clearTimeout(timeout);
+      controller.abort();
+      instance?.destroyWindow();
+    };
+  }, [showCaptcha, challengeId]);
 
   // 执行登录请求
   const performLogin = async (captchaId = "") => {
@@ -237,10 +223,6 @@ export default function IndexPage() {
       } else {
         // 需要验证码，显示验证码弹层
         setShowCaptcha(true);
-        // 延时初始化验证码，确保DOM已渲染
-        setTimeout(() => {
-          initCaptcha();
-        }, 100);
       }
     } catch (error) {
       console.error('检查验证码状态错误:', error);
@@ -335,10 +317,11 @@ export default function IndexPage() {
             {/* 背景遮罩层 - 模糊效果，暗黑模式下更深 */}
             <div className="absolute inset-0 bg-black/60 dark:bg-black/80 backdrop-blur-sm captcha-backdrop-enter" />
            {/* 验证码容器 */}
-           <div className="mb-4">
+           <div className="relative mb-4">
+                <Button className="fixed right-4 top-4 z-50" size="sm" onPress={closeCaptcha}>取消验证</Button>
                 <div 
                   id="captcha-container" 
-                  ref={captchaContainerRef}
+                  key={challengeId}
                   className="w-full flex justify-center"
                   style={{
                     filter: document.documentElement.classList.contains('dark') || 

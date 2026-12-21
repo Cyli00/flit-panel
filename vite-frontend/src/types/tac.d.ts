@@ -46,6 +46,7 @@ declare class TAC {
   constructor(config: CaptchaConfig, style?: CaptchaStyle);
   
   readonly config: {
+    requestCaptchaData(): Promise<unknown>;
     addRequestChain(chain: {
       preRequest(stage: string, request: {
         data: { data?: { startTime: Date | number; stopTime: Date | number } };

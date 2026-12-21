@@ -91,5 +91,15 @@ export const updateConfig = (name: string, value: string) => Network.post("/conf
 
 // 验证码相关接口
 export const checkCaptcha = () => Network.post("/captcha/check");
-export const generateCaptcha = () => Network.post(`/captcha/generate`);
+export async function generateCaptcha(base: string, signal: AbortSignal) {
+  const response = await fetch(base + "captcha/generate", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: "{}", signal
+  });
+  if (!response.ok) throw new Error("验证码请求失败");
+  const challenge = await response.json();
+  if (typeof challenge?.id !== "string" || !challenge.id ||
+      !["SLIDER", "ROTATE", "CONCAT", "WORD_IMAGE_CLICK"].includes(challenge.captcha?.type) ||
+      !challenge.captcha.backgroundImage) throw new Error("验证码内容无效");
+  return challenge;
+}
 export const verifyCaptcha = (data: { captchaId: string; trackData: string }) => Network.post("/captcha/verify", data);
