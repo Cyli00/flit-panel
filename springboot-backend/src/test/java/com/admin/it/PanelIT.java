@@ -498,6 +498,22 @@ class PanelIT {
     }
 
     @Test
+    void diagnosisRequiresProbeDataAndHandlesMultipleTargets() {
+        long tunnel = tunnel("probe");
+        long id = forward(1, tunnel, 10001);
+        jdbc.update("UPDATE forward SET remote_addr=? WHERE id=?", "[::1]:8443,example.test:80", id);
+        var results = post("/api/v1/forward/diagnose", adminToken(), Map.of("forwardId", id))
+                .getJSONObject("data").getJSONArray("results");
+        assertEquals(2, results.size());
+        assertEquals("::1", results.getJSONObject(0).getString("targetIp"));
+        assertEquals(8443, results.getJSONObject(0).getIntValue("targetPort"));
+        assertEquals("example.test", results.getJSONObject(1).getString("targetIp"));
+        assertFalse(results.getJSONObject(0).getBoolean("success"));
+        assertFalse(post("/api/v1/tunnel/diagnose", adminToken(), Map.of("tunnelId", tunnel))
+                .getJSONObject("data").getJSONArray("results").getJSONObject(0).getBoolean("success"));
+    }
+
+    @Test
     void forwardEditsCannotTransferOwnership() throws Exception {
         long tunnel = tunnel("owners");
         long account = user("owner", md5("Passw0rd!"), 100, 0);

@@ -4,7 +4,6 @@ import com.admin.agent.AgentPeers;
 import com.admin.common.dto.ForwardWithTunnelDto;
 import com.admin.common.exception.RequestRejectedException;
 import com.admin.common.utils.WebSocketServer;
-import com.alibaba.fastjson2.JSONObject;
 import com.admin.entity.Forward;
 import com.admin.entity.Node;
 import com.admin.entity.Tunnel;
@@ -149,32 +148,21 @@ public class RelayPaths {
         return groups;
     }
 
-    public record Probe(long nodeId, String nodeName, String targetIp, int targetPort, String description,
-                        boolean success, String message, double averageTime, double packetLoss, long timestamp) {}
-
-    public List<Probe> diagnose(Tunnel t, long forward, boolean admin) {
+    public List<TcpProbe> diagnose(Tunnel t, long forward, boolean admin) {
         var hops = load(t.getId());
         var assigned = ports(forward);
-        var results = new ArrayList<Probe>();
+        var results = new ArrayList<TcpProbe>();
         long deadline = System.nanoTime() + 12_000_000_000L;
         Node source = nodes.selectById(hops.getFirst().nodes().getFirst());
         for (int i = 1; i < hops.size(); i++) {
             Node target = nodes.selectById(hops.get(i).nodes().getFirst());
             if (source == null || target == null || !assigned.containsKey(target.getId()))
                 throw new RequestRejectedException("节点或转发端口已变更，请刷新");
-            String address = target.getServerIp();
-            if (address.startsWith("[") && address.endsWith("]")) address = address.substring(1,address.length()-1);
-            int port = assigned.get(target.getId());
             if (System.nanoTime() >= deadline || Thread.currentThread().isInterrupted())
                 throw new RequestRejectedException("链路诊断超时，请检查节点状态");
-            var reply = WebSocketServer.send_msg(source.getId(),
-                    Map.of("ip", address, "port", port, "count", 1, "timeout", 1200), "TcpPing");
-            JSONObject data = "OK".equals(reply.getMsg()) && reply.getData() instanceof JSONObject json ? json : null;
-            boolean ok = data != null && Boolean.TRUE.equals(data.getBoolean("success"));
-            results.add(new Probe(admin ? source.getId() : 0L, admin ? source.getName() : "第 " + i + " 组",
-                    admin ? address : "内部节点", admin ? port : 0, "首选路径 · 第 " + i + " 跳 TCP",
-                    ok, ok ? "TCP 连接成功" : "未确认 TCP 连通", ok ? data.getDoubleValue("averageTime") : -1,
-                    ok ? data.getDoubleValue("packetLoss") : 100, System.currentTimeMillis()));
+            var probe = TcpProbe.Mode.HOP.ping(source, target.getServerIp(), assigned.get(target.getId()),
+                    "首选路径 · 第 " + i + " 跳 TCP");
+            results.add(admin ? probe : probe.hidden(i));
             source = target;
         }
         return results;

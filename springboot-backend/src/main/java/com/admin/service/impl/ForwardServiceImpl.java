@@ -9,14 +9,12 @@ import com.admin.common.exception.RequestRejectedException;
 import com.admin.common.utils.ForwardLocks;
 import com.admin.common.utils.GostUtil;
 import com.admin.common.utils.JwtUtil;
-import com.admin.common.utils.WebSocketServer;
 import com.admin.entity.*;
 import com.admin.mapper.ForwardMapper;
 import com.admin.service.*;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
-import com.alibaba.fastjson2.JSONObject;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
@@ -580,48 +578,23 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
         }
 
 
-        List<Object> results = new ArrayList<>();
-        String[] remoteAddresses = forward.getRemoteAddr().split(",");
-        // 6. 根据隧道类型执行不同的诊断策略
-        if (tunnel.getType() == TUNNEL_TYPE_PORT_FORWARD) {
-            // 端口转发：入口节点直接TCP ping目标地址
-            for (String remoteAddress : remoteAddresses) {
-                // 提取IP和端口
-                String targetIp = extractIpFromAddress(remoteAddress);
-                int targetPort = extractPortFromAddress(remoteAddress);
-                if (targetIp == null || targetPort == -1) {
-                    return R.err("无法解析目标地址: " + remoteAddress);
-                }
-
-                DiagnosisResult result = performTcpPingDiagnosis(inNode, targetIp, targetPort, "转发->目标");
-                results.add(result);
-            }
-        } else {
-            // 隧道转发：入口TCP ping出口，出口TCP ping目标
-            Node outNode = nodeService.getNodeById(tunnel.getOutNodeId());
-            if (outNode == null) {
-                return R.err("出口节点不存在");
-            }
-
-            if (RelayPaths.managed(tunnel)) {
-                if (forward.getStatus() != 1) return R.err("暂停的链路没有活动监听端口");
-                results.addAll(paths.diagnose(tunnel, id, currentUser.getRoleId() == ADMIN_ROLE_ID));
-            } else {
-                results.add(performTcpPingDiagnosis(inNode, outNode.getServerIp(), forward.getOutPort(), "入口->出口"));
-            }
-
-            // 出口TCP ping目标
-            for (String remoteAddress : remoteAddresses) {
-                // 提取IP和端口
-                String targetIp = extractIpFromAddress(remoteAddress);
-                int targetPort = extractPortFromAddress(remoteAddress);
-                if (targetIp == null || targetPort == -1) {
-                    return R.err("无法解析目标地址: " + remoteAddress);
-                }
-                DiagnosisResult outToTargetResult = performTcpPingDiagnosis(outNode, targetIp, targetPort, "出口->目标");
-                results.add(outToTargetResult);
-            }
-
+        List<TcpProbe> results = new ArrayList<>();
+        boolean direct = tunnel.getType() == TUNNEL_TYPE_PORT_FORWARD;
+        Node source = direct ? inNode : nodeService.getNodeById(tunnel.getOutNodeId());
+        if (source == null) return R.err("出口节点不存在");
+        if (RelayPaths.managed(tunnel)) {
+            if (forward.getStatus() != 1) return R.err("暂停的链路没有活动监听端口");
+            results.addAll(paths.diagnose(tunnel, id, currentUser.getRoleId() == ADMIN_ROLE_ID));
+        } else if (!direct) {
+            results.add(TcpProbe.Mode.FORWARD.ping(inNode, source.getServerIp(), forward.getOutPort(), "入口->出口"));
+        }
+        for (String address : forward.getRemoteAddr().split(",")) {
+            String target = address.trim();
+            int colon = target.lastIndexOf(':');
+            if (colon <= 0 || !target.substring(colon + 1).matches("[0-9]{1,5}"))
+                return R.err("无法解析目标地址: " + address);
+            results.add(TcpProbe.Mode.FORWARD.ping(source, target.substring(0, colon),
+                    Integer.parseInt(target.substring(colon + 1)), direct ? "转发->目标" : "出口->目标"));
         }
 
         // 7. 构建诊断报告
@@ -694,159 +667,6 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
         } catch (Exception e) {
             log.error("更新转发排序失败，异常类型 {}", e.getClass().getName());
             return R.err("排序更新失败");
-        }
-    }
-
-    /**
-     * 从地址字符串中提取IP地址
-     * 支持格式: ip:port, [ipv6]:port, domain:port
-     */
-    private String extractIpFromAddress(String address) {
-        if (address == null || address.trim().isEmpty()) {
-            return null;
-        }
-
-        address = address.trim();
-
-        // IPv6格式: [ipv6]:port
-        if (address.startsWith("[")) {
-            int closeBracket = address.indexOf(']');
-            if (closeBracket > 1) {
-                return address.substring(1, closeBracket);
-            }
-        }
-
-        // IPv4或域名格式: ip:port 或 domain:port
-        int lastColon = address.lastIndexOf(':');
-        if (lastColon > 0) {
-            return address.substring(0, lastColon);
-        }
-
-        // 如果没有端口，直接返回地址
-        return address;
-    }
-
-    /**
-     * 从地址字符串中提取端口号
-     * 支持格式: ip:port, [ipv6]:port, domain:port
-     */
-    private int extractPortFromAddress(String address) {
-        if (address == null || address.trim().isEmpty()) {
-            return -1;
-        }
-
-        address = address.trim();
-
-        // IPv6格式: [ipv6]:port
-        if (address.startsWith("[")) {
-            int closeBracket = address.indexOf(']');
-            if (closeBracket > 1 && closeBracket + 1 < address.length() && address.charAt(closeBracket + 1) == ':') {
-                String portStr = address.substring(closeBracket + 2);
-                try {
-                    return Integer.parseInt(portStr);
-                } catch (NumberFormatException e) {
-                    return -1;
-                }
-            }
-        }
-
-        // IPv4或域名格式: ip:port 或 domain:port
-        int lastColon = address.lastIndexOf(':');
-        if (lastColon > 0 && lastColon + 1 < address.length()) {
-            String portStr = address.substring(lastColon + 1);
-            try {
-                return Integer.parseInt(portStr);
-            } catch (NumberFormatException e) {
-                return -1;
-            }
-        }
-
-        // 如果没有端口，返回-1表示无法解析
-        return -1;
-    }
-
-    /**
-     * 执行TCP ping诊断
-     *
-     * @param node        执行TCP ping的节点
-     * @param targetIp    目标IP地址
-     * @param port        目标端口
-     * @param description 诊断描述
-     * @return 诊断结果
-     */
-    private DiagnosisResult performTcpPingDiagnosis(Node node, String targetIp, int port, String description) {
-        try {
-            // 构建TCP ping请求数据
-            JSONObject tcpPingData = new JSONObject();
-            tcpPingData.put("ip", targetIp);
-            tcpPingData.put("port", port);
-            tcpPingData.put("count", 2);
-            tcpPingData.put("timeout", 3000); // 5秒超时
-
-            // 发送TCP ping命令到节点
-            GostDto gostResult = WebSocketServer.send_msg(node.getId(), tcpPingData, "TcpPing");
-
-            DiagnosisResult result = new DiagnosisResult();
-            result.setNodeId(node.getId());
-            result.setNodeName(node.getName());
-            result.setTargetIp(targetIp);
-            result.setTargetPort(port);
-            result.setDescription(description);
-            result.setTimestamp(System.currentTimeMillis());
-
-            if (gostResult != null && "OK".equals(gostResult.getMsg())) {
-                // 尝试解析TCP ping响应数据
-                try {
-                    if (gostResult.getData() != null) {
-                        JSONObject tcpPingResponse = (JSONObject) gostResult.getData();
-                        boolean success = tcpPingResponse.getBooleanValue("success");
-
-                        result.setSuccess(success);
-                        if (success) {
-                            result.setMessage("TCP连接成功");
-                            result.setAverageTime(tcpPingResponse.getDoubleValue("averageTime"));
-                            result.setPacketLoss(tcpPingResponse.getDoubleValue("packetLoss"));
-                        } else {
-                            result.setMessage(tcpPingResponse.getString("errorMessage"));
-                            result.setAverageTime(-1.0);
-                            result.setPacketLoss(100.0);
-                        }
-                    } else {
-                        // 没有详细数据，使用默认值
-                        result.setSuccess(true);
-                        result.setMessage("TCP连接成功");
-                        result.setAverageTime(0.0);
-                        result.setPacketLoss(0.0);
-                    }
-                } catch (Exception e) {
-                    // 解析响应数据失败，但TCP ping命令本身成功了
-                    result.setSuccess(true);
-                    result.setMessage("TCP连接成功，但无法解析详细数据");
-                    result.setAverageTime(0.0);
-                    result.setPacketLoss(0.0);
-                }
-            } else {
-                result.setSuccess(false);
-                result.setMessage(gostResult != null ? gostResult.getMsg() : "节点无响应");
-                result.setAverageTime(-1.0);
-                result.setPacketLoss(100.0);
-            }
-
-            return result;
-        } catch (Exception e) {
-            DiagnosisResult result = new DiagnosisResult();
-            result.setNodeId(node.getId());
-            result.setNodeName(node.getName());
-            result.setTargetIp(targetIp);
-            result.setTargetPort(port);
-            result.setDescription(description);
-            result.setSuccess(false);
-            log.warn("诊断执行异常，异常类型 {}", e.getClass().getName());
-            result.setMessage("诊断执行异常");
-            result.setTimestamp(System.currentTimeMillis());
-            result.setAverageTime(-1.0);
-            result.setPacketLoss(100.0);
-            return result;
         }
     }
 
@@ -1700,20 +1520,4 @@ public class ForwardServiceImpl extends ServiceImpl<ForwardMapper, Forward> impl
         }
     }
 
-    /**
-     * 诊断结果数据类
-     */
-    @Data
-    public static class DiagnosisResult {
-        private Long nodeId;
-        private String nodeName;
-        private String targetIp;
-        private Integer targetPort;
-        private String description;
-        private boolean success;
-        private String message;
-        private double averageTime;
-        private double packetLoss;
-        private long timestamp;
-    }
 }
