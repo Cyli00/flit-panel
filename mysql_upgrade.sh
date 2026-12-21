@@ -66,11 +66,9 @@ fingerprint() {
         (SELECT COUNT(*) FROM information_schema.routines WHERE routine_schema=DATABASE()) +
         (SELECT COUNT(*) FROM information_schema.events WHERE event_schema=DATABASE())")
     [[ "$unexpected" == 0 ]] || fail "发现自定义视图、触发器、存储过程或事件，需要单独审核"
-    [[ $(sql -e 'SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()') == 10 ]] ||
-        fail "预期 10 张业务表，请先核对部署版本及自定义表"
     sql -e 'SELECT forward_id, transport, batch, input_bytes, output_bytes FROM flow_receipt LIMIT 0;
         SELECT user_id, revision, digest, password_version FROM subscription_key LIMIT 0;'
-    for table in forward node speed_limit statistics_flow tunnel user user_tunnel vite_config flow_receipt subscription_key; do
+    for table in "${tables[@]}"; do
         sql -e "SELECT '$table', COUNT(*) FROM \`$table\`"
     done
     for table in forward user user_tunnel; do
@@ -110,10 +108,19 @@ restore() {
     if ! sql < "$input" > /dev/null 2>"$work/$label.err"; then
         fail "MySQL $label 导入失败，请检查单库备份、兼容性及超时设置"
     fi
-    sql -e 'CHECK TABLE `forward`, node, speed_limit, statistics_flow, tunnel, `user`,
-        user_tunnel, vite_config, flow_receipt, subscription_key FOR UPGRADE' > "$work/$label.check" ||
+    local -a tables=(forward node speed_limit statistics_flow tunnel user user_tunnel vite_config flow_receipt subscription_key)
+    local count names
+    count=$(sql -e 'SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()')
+    case "$count" in
+        10) ;;
+        12) tables+=(chain_tunnel forward_port) ;;
+        13) tables+=(chain_tunnel forward_port padding_scheme_config) ;;
+        *) fail "业务表数量不匹配，请先核对部署版本及自定义表" ;;
+    esac
+    printf -v names '\x60%s\x60,' "${tables[@]}"
+    sql -e "CHECK TABLE ${names%,} FOR UPGRADE" > "$work/$label.check" ||
         fail "MySQL $label 表检查失败"
-    awk -F '\t' '$3 == "status" && $4 == "OK" {n++} $3 == "error" {err=1} END {exit err || n!=10}' "$work/$label.check" ||
+    awk -v expected="$count" -F '\t' '$3 == "status" && $4 == "OK" {n++} $3 == "error" {err=1} END {exit err || n!=expected}' "$work/$label.check" ||
         fail "MySQL $label 表需要修复"
     fingerprint > "$work/$label.stats"
     client mysqldump --single-transaction --no-tablespaces --skip-comments --skip-add-locks \
@@ -133,7 +140,7 @@ main() {
     if [[ ${1:-} == --help ]]; then
         echo "用法 · bash mysql_upgrade.sh 已停写导出的单库备份.sql"
         echo "依次在无网络、无宿主挂载的临时 MySQL 5.7、8.0、8.4 恢复。5.7 镜像需要 amd64。"
-        echo "仅适用于已经应用 001 至 003 的标准面板库。需要充足的临时磁盘，默认单次操作上限 3600 秒。"
+        echo "适用于迁移至 003、004 或 005 的标准面板库。需要充足的临时磁盘，默认单次操作上限 3600 秒。"
         return
     fi
     [[ $# == 1 && -f "$1" && ! -L "$1" && -s "$1" ]] || fail "需要一个非空的单库 SQL 导出文件"
